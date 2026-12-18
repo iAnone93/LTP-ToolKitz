@@ -15,6 +15,9 @@ import {
 import TableOverlay from './TableOverlay';
 import SignatureOverlay from './SignatureOverlay';
 
+// A page click this soon after a signature drop is the drop itself, not a request to place a table
+const SIG_DROP_CLICK_MS = 300;
+
 interface PDFPreviewProps {
   fileData: ArrayBuffer | null;
   /** Tables currently placed on the document */
@@ -89,6 +92,8 @@ const PDFPreview: React.FC<PDFPreviewProps> = ({
     clientX: number;
     clientY: number;
   } | null>(null);
+  // When the last signature drag ended, so the click the browser fires after it is ignored
+  const lastSigDragEndRef = useRef(0);
 
   useEffect(() => {
     const loadPdf = async () => {
@@ -177,6 +182,7 @@ const PDFPreview: React.FC<PDFPreviewProps> = ({
 
     const handleUp = (e: MouseEvent) => {
       if (!dragState) return;
+      lastSigDragEndRef.current = performance.now();
 
       const elements = document.elementsFromPoint(e.clientX, e.clientY);
       const pageEl = elements.find(el => el.hasAttribute('data-page-index'));
@@ -224,6 +230,9 @@ const PDFPreview: React.FC<PDFPreviewProps> = ({
     if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).closest('button')) {
       return;
     }
+    // Clicking or dropping a signature never places a table (the drop's click lands on the page itself)
+    if ((e.target as HTMLElement).closest('[data-signature]')) return;
+    if (performance.now() - lastSigDragEndRef.current < SIG_DROP_CLICK_MS) return;
     if (!canPlaceActiveTable) return;
     if (!containerRef.current) return;
     
@@ -614,23 +623,6 @@ const PDFPage: React.FC<PDFPageProps> = ({
         id={`pdf-page-${pageIndex}`}
       >
         <canvas ref={canvasRef} className="block rounded-xs bg-white" />
-        
-        {/* Signatures Container */}
-        {viewport && signatures.length > 0 && (
-           <div className="absolute inset-0 pointer-events-none">
-              {signatures.map(sig => (
-                  <SignatureOverlay 
-                      key={sig.id}
-                      signature={sig} 
-                      scale={scale} 
-                      onUpdate={onSignatureUpdate}
-                      onRemove={() => onSignatureRemove(sig.id)}
-                      onDragStart={(e) => onSignatureDragStart(e, sig)}
-                      isGlobalDragging={isDraggingAny}
-                  />
-              ))}
-           </div>
-        )}
 
         {/* Interactive Table Overlays */}
         {viewport && tables.map(table => (
@@ -656,6 +648,23 @@ const PDFPage: React.FC<PDFPageProps> = ({
              />
           </div>
         ))}
+
+        {/* Signatures Container: above every table, the same order the exported PDF draws them in */}
+        {viewport && signatures.length > 0 && (
+           <div className="absolute inset-0 pointer-events-none z-30">
+              {signatures.map(sig => (
+                  <SignatureOverlay
+                      key={sig.id}
+                      signature={sig}
+                      scale={scale}
+                      onUpdate={onSignatureUpdate}
+                      onRemove={() => onSignatureRemove(sig.id)}
+                      onDragStart={(e) => onSignatureDragStart(e, sig)}
+                      isGlobalDragging={isDraggingAny}
+                  />
+              ))}
+           </div>
+        )}
 
         {/* Hover Placement Cue */}
         {canPlaceTable && (

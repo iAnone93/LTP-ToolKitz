@@ -17,6 +17,7 @@ import {
   hasMeaningfulContent,
   separateLineBySymbolsAndDelimiters
 } from './ocrSanitizer';
+import { getApiProxyUrl } from './apiProxy';
 
 export const PADDLE_MODEL_URLS = {
   det: 'https://huggingface.co/snowfluke/ppu-paddle-ocr-models/resolve/main/detection/ort/PP-OCRv6_tiny_det.ort',
@@ -110,7 +111,7 @@ export async function clearPaddleModelCache(): Promise<void> {
 
 /**
  * Fetch a remote model resource with streaming progress, falling back to
- * server-side proxy `/api/proxy-paddle-model` if direct fetch fails.
+ * server-side proxy `/api/proxy-paddle-model` if direct fetch fails (only when a server is available).
  */
 async function fetchModelWithProgress(
   url: string,
@@ -122,9 +123,15 @@ async function fetchModelWithProgress(
   try {
     response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  } catch {
-    // Fallback to server-side proxy
-    const proxyUrl = `/api/proxy-paddle-model?url=${encodeURIComponent(url)}`;
+  } catch (directErr: any) {
+    // Fallback to server-side proxy; static builds (GitHub Pages) have none
+    const proxyUrl = getApiProxyUrl('proxy-paddle-model', url);
+    if (!proxyUrl) {
+      throw new Error(
+        `Failed to download ${label} model from huggingface.co (${directErr?.message || 'network error'}). ` +
+          'Check that huggingface.co is reachable from this network.'
+      );
+    }
     response = await fetch(proxyUrl);
     if (!response.ok) {
       throw new Error(`Failed to load ${label} model via proxy: HTTP ${response.status}`);

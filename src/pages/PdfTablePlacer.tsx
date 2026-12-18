@@ -135,6 +135,9 @@ const PdfTablePlacer: React.FC = () => {
   const [signatureModalOpen, setSignatureModalOpen] = useState<boolean>(false);
   const [signatureFileToProcess, setSignatureFileToProcess] = useState<File | null>(null);
 
+  // Whether a click on the page places the unplaced table; off after the user removes the last table
+  const [placeByClick, setPlaceByClick] = useState<boolean>(true);
+
   // Active Page State
   const [activePageIndex, setActivePageIndex] = useState<number>(0);
 
@@ -221,6 +224,46 @@ const PdfTablePlacer: React.FC = () => {
     showTableNotice(`Table pasted on page ${activePageIndex + 1}`);
   };
 
+  // A spot centred in the part of the page that is on screen, so a new table shows up where the user
+  // is looking even when scrolled far down a long page; the default spot when the page isn't on screen
+  const visibleSpotOnPage = (pageIndex: number, data: TableData): Placement => {
+    const fallback: Placement = { ...DEFAULT_PLACEMENT, pageIndex };
+    const pageEl = document.getElementById(`pdf-page-${pageIndex}`);
+    if (!pageEl) return fallback;
+    let scroller = pageEl.parentElement;
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    const page = pageEl.getBoundingClientRect();
+    const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
+    const top = Math.max(page.top, view.top);
+    const bottom = Math.min(page.bottom, view.bottom);
+    const left = Math.max(page.left, view.left);
+    const right = Math.min(page.right, view.right);
+    if (bottom <= top || right <= left) return fallback;
+
+    const pageWidth = page.width / scale;
+    const pageHeight = page.height / scale;
+    const tableWidth = data.columnWidths.reduce((sum, w) => sum + w, 0);
+    const tableHeight = data.rowHeights.reduce((sum, h) => sum + h, 0);
+    const centreX = ((left + right) / 2 - page.left) / scale;
+    const centreFromTop = ((top + bottom) / 2 - page.top) / scale;
+    // Keep the whole table on the page
+    const x = Math.min(Math.max(0, centreX - tableWidth / 2), Math.max(0, pageWidth - tableWidth));
+    const topFromTop = Math.min(Math.max(0, centreFromTop - tableHeight / 2), Math.max(0, pageHeight - tableHeight));
+    // Placement y is the table's top edge measured from the bottom of the page (PDF coordinates)
+    return { pageIndex, x, y: pageHeight - topFromTop, pageWidth, pageHeight };
+  };
+
+  // Adds a blank table on the page being viewed, in the part of it that is on screen
+  const addTable = () => {
+    if (!fileData) return;
+    const item: TableItem = { id: newTableId(), data: cloneTableData(INITIAL_TABLE_DATA) };
+    // A removed table waiting to be placed again is dropped (undo brings it back), so the list only holds tables on the document
+    commitTables([...tables.filter(t => placements[t.id]), item]);
+    setTablePlacement(item.id, findFreeSpot(visibleSpotOnPage(activePageIndex, item.data), false));
+    setActiveTableId(item.id);
+    showTableNotice(`New table added on page ${activePageIndex + 1}`);
+  };
+
   const removeTable = (id: string) => {
     if (tables.length > 1) {
       // Its position is kept, so undo brings the table back where it was
@@ -229,11 +272,13 @@ const PdfTablePlacer: React.FC = () => {
       commitTables(remaining);
       if (activeTableId === id) setActiveTableId(remaining[Math.max(0, index - 1)].id);
     } else {
-      // The last table keeps its content, ready to be placed again
+      // The last table keeps its content, ready to be placed again from the sidebar;
+      // a click on the page no longer places it, so moving a signature can't bring it back
       setPlacements(prev => {
         const { [id]: _removed, ...rest } = prev;
         return rest;
       });
+      setPlaceByClick(false);
     }
   };
 
@@ -307,6 +352,7 @@ const PdfTablePlacer: React.FC = () => {
     setHistory([[{ id: FIRST_TABLE_ID, data: INITIAL_TABLE_DATA }]]);
     setHistoryIndex(0);
     setActiveTableId(FIRST_TABLE_ID);
+    setPlaceByClick(true);
   };
 
   const handleRemoveFile = () => {
@@ -479,7 +525,7 @@ const PdfTablePlacer: React.FC = () => {
                 PDF Sign & Table Placer
               </h1>
               <span className="text-xs font-semibold px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-md border border-indigo-200 hidden sm:inline-block">
-                v2.1
+                v2.2
               </span>
             </div>
             <p className="text-xs text-slate-500 hidden md:block truncate">
@@ -645,7 +691,9 @@ const PdfTablePlacer: React.FC = () => {
                   <p className="text-[11px] text-slate-600 leading-relaxed">
                     {activePlacement
                       ? `Table is positioned on Page ${activePlacement.pageIndex + 1}. Drag the table border to relocate or use handles to resize.`
-                      : 'Click anywhere on the PDF sheet in the canvas to place your table, or use the quick button below.'}
+                      : placeByClick
+                        ? 'Click anywhere on the PDF sheet in the canvas to place your table, or use the quick button below.'
+                        : 'Table removed from the page. Its content is kept: use the button below to place it again.'}
                   </p>
 
                   <div className="flex items-center gap-2 pt-1">
@@ -747,6 +795,15 @@ const PdfTablePlacer: React.FC = () => {
                         })}
                       </div>
                     )}
+
+                    <button
+                      onClick={addTable}
+                      className="w-full py-1.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium text-xs transition-colors flex items-center justify-center gap-1.5 shadow-xs"
+                      title="Add a blank table to the page you are viewing, in the part that is on screen"
+                    >
+                      <Plus size={13} />
+                      <span>Add new table on Page {activePageIndex + 1}</span>
+                    </button>
 
                     <button
                       onClick={pasteTable}
@@ -1046,7 +1103,7 @@ const PdfTablePlacer: React.FC = () => {
           <PDFPreview 
             fileData={fileData}
             tables={placedTables}
-            canPlaceActiveTable={!!fileData && !activePlacement}
+            canPlaceActiveTable={!!fileData && !activePlacement && placeByClick}
             activeTableId={activeTable.id}
             onPlaceActiveTable={(p) => setTablePlacement(activeTable.id, p)}
             onTablePlacementChange={setTablePlacement}

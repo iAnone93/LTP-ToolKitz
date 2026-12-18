@@ -80,6 +80,7 @@ const SignatureOverlay: React.FC<SignatureOverlayProps> = ({
   return (
     <div
       className="absolute group select-none pointer-events-auto z-20"
+      data-signature={signature.id}
       // Delegate Drag Start
       onMouseDown={onDragStart}
       style={{

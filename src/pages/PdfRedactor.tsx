@@ -3103,6 +3103,16 @@ const PdfRedactor: React.FC = () => {
                         Any underlying web/server URL annotation on this image is automatically removed on export.
                       </p>
                     )}
+                    {activeImageModalMatch.linkedImageUnavailable && (
+                      <div className="text-[10px] leading-snug text-amber-800 bg-amber-50 p-1.5 rounded border border-amber-200 flex items-start gap-1.5">
+                        <ImageOff size={12} className="text-amber-600 shrink-0 mt-px" />
+                        <span>
+                          The full-size linked image could not be loaded (the link may be dead, or its server blocks
+                          cross-site access and no image proxy is available here). OCR used the copy embedded in the
+                          PDF, which may be smaller or cropped. Check this image by eye before exporting.
+                        </span>
+                      </div>
+                    )}
 
                     <label className="pt-1.5 border-t border-slate-100 flex items-start gap-2 cursor-pointer">
                       <input

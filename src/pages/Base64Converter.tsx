@@ -665,7 +665,7 @@ const Base64Converter: React.FC = () => {
                   Base64 Encoder / Decoder
                 </h1>
                 <span className="text-xs font-semibold px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-md border border-emerald-200 hidden sm:inline-block">
-                  v2.1
+                  v2.2
                 </span>
               </div>
               <p className="text-xs text-slate-500 hidden sm:block truncate">

@@ -1,9 +1,9 @@
-# LTP-ToolKitz (ian's Toolkit v2.1)
+# LTP-ToolKitz (ian's Toolkit v2.2)
 
 > **High-Performance Productivity Suite for PDF, JSON & Other Utilities**  
 > 100% Client-Side · Privacy-First · Zero Server Uploads · Fast & Offline-Ready
 
-[![Version](https://img.shields.io/badge/version-2.1.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)](package.json)
 [![React](https://img.shields.io/badge/React-18.2-61dafb.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178c6.svg)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-5.0-646cff.svg)](https://vitejs.dev/)
@@ -173,6 +173,12 @@ npm install
 # 2. Run the deployment pipeline (runs predeploy then pushes to gh-pages)
 npm run deploy
 ```
+
+> **Note — proxy routes are local-only.** `server.ts` adds `/api/proxy-image` (full-size images linked from PDFs) and `/api/proxy-paddle-model` (PaddleOCR model fallback). They run with `npm run dev`, but GitHub Pages only hosts static files, so the live build skips them:
+> - The PDF Redactor loads linked images directly, which only works if the image server allows cross-site access. Otherwise it OCRs the copy embedded in the PDF and shows a warning in the image view.
+> - PaddleOCR downloads its models straight from `huggingface.co`. If that is blocked, it falls back to Tesseract.
+>
+> To use a proxy in a production build, set `VITE_API_BASE` when building: leave it empty for the same origin (a build served by `server.ts`), or set it to the proxy's origin.
 
 ---
 

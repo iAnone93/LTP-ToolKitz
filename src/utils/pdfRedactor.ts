@@ -13,6 +13,7 @@ import {
 } from 'pdf-lib';
 
 import './pdfjsWorker';
+import { getApiProxyUrl } from './apiProxy';
 
 export interface RedactionRule {
   id: string;
@@ -36,9 +37,11 @@ import { detectFacesInImage, FaceBox } from './faceDetector';
 import {
   analyzeOcrLayout,
   lineConfidence,
+  matchesAnyLabel,
   resolveOcrFieldRoles,
   DEFAULT_SENSITIVE_LABELS,
-  OcrLineLayout
+  OcrLineLayout,
+  ResolvedOcrLine
 } from './ocrLayout';
 
 export { DEFAULT_SENSITIVE_LABELS };
@@ -108,6 +111,8 @@ export interface DetectedMatch {
   unclippedWidth?: number;
   unclippedHeight?: number;
   linkedUri?: string;
+  // True when linkedUri points to a full-size image that could not be fetched, so OCR used the copy in the PDF
+  linkedImageUnavailable?: boolean;
   imageMode?: 'partial' | 'full_blackout';
   originalImageDataUrl?: string;
   redactedImageDataUrl?: string;
@@ -142,9 +147,16 @@ export const DEFAULT_REDACTION_RULES: RedactionRule[] = [
     id: 'phone',
     name: 'Phone Numbers',
     category: 'phone',
-    pattern: '(?:\\+?\\d{1,3}[-.\\s]?)?(?:\\(\\d{3}\\)|\\d{3})[-.\\s]?\\d{3}[-.\\s]?\\d{4}',
+    // 1) Indonesian mobile: 08xx / 62 8xx / +62 8xx in dash, dot or space groups
+    // 2) Indonesian landline: (021) …, 021-…, 0274-…, +62 21 …
+    // 3) US / international (the original pattern)
+    pattern:
+      '(?:(?:\\+|\\b)62[-.\\s]?|\\b0)8\\d{1,3}(?:[-.\\s]?\\d{3,4}){1,2}(?:[-.\\s]?\\d{1,4})?(?!\\d)' +
+      '|(?:\\+62[-.\\s]?\\(?[1-79]\\d{1,2}\\)?|\\(0[1-79]\\d{1,2}\\)|\\b0[1-79]\\d{1,2})[-.\\s]?\\d{3,4}[-.\\s]?\\d{3,4}(?!\\d)' +
+      '|(?:\\+?\\d{1,3}[-.\\s]?)?(?:\\(\\d{3}\\)|\\d{3})[-.\\s]?\\d{3}[-.\\s]?\\d{4}',
     flags: 'g',
-    description: 'US and international phone formats (e.g., (415) 890-4412, +1-555-123-4567)',
+    description:
+      'Indonesian mobile & landline (e.g., +62 812-3456-7890, 0812 3456 7890, (021) 555-1234) plus US/international formats',
     enabled: true,
     color: 'bg-emerald-500'
   },
@@ -169,6 +181,18 @@ export const DEFAULT_REDACTION_RULES: RedactionRule[] = [
     color: 'bg-purple-500'
   },
   {
+    id: 'nip',
+    name: 'Employee ID (NIP)',
+    category: 'identity',
+    // 12345.67.89 — OCR text has its dots turned into spaces, so a space is accepted too.
+    // Not part of a longer run of numbers (table rows, amounts), so dates (4-2-2) never match.
+    pattern: '(?<![\\d.]|\\d\\s)\\d{5}[.\\s]\\d{2}[.\\s]\\d{2}(?!\\d|[.\\s]\\d)',
+    flags: 'g',
+    description: 'Employee numbers in the 12345.67.89 format, also when read from screenshots',
+    enabled: true,
+    color: 'bg-violet-500'
+  },
+  {
     id: 'long_ids',
     name: 'Long IDs & Tokens',
     category: 'identity',
@@ -178,6 +202,23 @@ export const DEFAULT_REDACTION_RULES: RedactionRule[] = [
     description: 'Database IDs, keys and tokens: 20+ characters mixing letters and digits',
     enabled: true,
     color: 'bg-orange-500'
+  },
+  {
+    id: 'auth_tokens',
+    name: 'Auth Tokens (Bearer / Basic / JWT)',
+    category: 'identity',
+    // 1) The token after "Bearer" / "Basic"; the word itself stays readable. The token must look
+    //    random (a digit, a symbol or a capital after its first letter), so "Basic information" is safe.
+    //    OCR text has its . - _ turned into spaces, so long pieces after the first are taken too.
+    // 2) A JWT anywhere ("eyJ…" = base64 of '{"'), with its other two parts.
+    // Screenshots: the rows a wrapped token continues on are found by position (see findWrappedAuthTokenLines).
+    pattern:
+      '(?<=\\b[Bb](?:earer|asic)\\s{1,3})(?=[A-Za-z0-9\\-._~+/]*[0-9\\-._~+/=]|[A-Za-z0-9\\-._~+/]+[A-Z])[A-Za-z0-9\\-._~+/]{6,}=*(?:\\s[A-Za-z0-9\\-_~+/]{8,}=*){0,6}' +
+      '|\\beyJ[A-Za-z0-9_-]{6,}(?:[.\\s][A-Za-z0-9_-]{10,}){0,2}',
+    flags: 'g',
+    description: 'Authorization header tokens (Bearer, Basic) and JWTs, also when a token wraps onto the next row of a screenshot',
+    enabled: true,
+    color: 'bg-red-500'
   },
   {
     id: 'embedded_images',
@@ -295,6 +336,68 @@ export function parseUserRegexInput(raw: string): { pattern: string; flags: stri
   }
 
   return { pattern: cleaned, flags };
+}
+
+// Extra cover on each side of a text match, as a share of the font size (covers measuring error)
+const TEXT_MATCH_PAD_X = 0.1;
+// Used when the font reports no metrics: share of the font size above / below the baseline
+const DEFAULT_TEXT_ASCENT = 0.95;
+const DEFAULT_TEXT_DESCENT = -0.25;
+
+let textMeasureCtx: CanvasRenderingContext2D | null | undefined;
+
+/** Width of `text` in a browser font of the given family at 100px, or null outside a browser */
+function measureTextAt100px(text: string, fontFamily: string): number | null {
+  if (textMeasureCtx === undefined) {
+    textMeasureCtx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+  }
+  if (!textMeasureCtx) return null;
+  textMeasureCtx.font = `100px ${fontFamily}`;
+  return textMeasureCtx.measureText(text).width;
+}
+
+/**
+ * Box of characters [startIdx, endIdx) inside one PDF.js text item, in PDF points.
+ * Glyph widths are measured in the matching browser font family and scaled to the item's real
+ * width (an average character width puts boxes up to a character off). The box spans the font's
+ * ascent to descent so descenders (p, g, @) are covered, not only the part above the baseline.
+ */
+function measureTextMatchBox(
+  item: any,
+  style: { fontFamily?: string; ascent?: number; descent?: number } | undefined,
+  startIdx: number,
+  endIdx: number
+): { x: number; y: number; width: number; height: number } {
+  const text: string = item.str;
+  const transform = item.transform; // [scaleX, skewY, skewX, scaleY, tx, ty]
+  const fontSize = Math.abs(transform[3]) || Math.abs(transform[0]) || 12;
+  const totalWidth = item.width || Math.abs(transform[0]) * text.length * 0.5;
+
+  let startOffset: number;
+  let endOffset: number;
+  const family = style?.fontFamily || 'sans-serif';
+  const fullW = measureTextAt100px(text, family);
+  if (fullW && fullW > 0) {
+    const scale = totalWidth / fullW;
+    startOffset = (measureTextAt100px(text.slice(0, startIdx), family) || 0) * scale;
+    endOffset = (measureTextAt100px(text.slice(0, endIdx), family) || 0) * scale;
+  } else {
+    const charWidth = text.length > 0 ? totalWidth / text.length : fontSize * 0.6;
+    startOffset = startIdx * charWidth;
+    endOffset = endIdx * charWidth;
+  }
+
+  // Font metrics from PDF.js, kept within sane limits so broken fonts can't shrink the box
+  const ascent = Math.min(1.1, Math.max(0.75, style?.ascent ?? DEFAULT_TEXT_ASCENT));
+  const descent = Math.min(-0.2, Math.max(-0.4, style?.descent ?? DEFAULT_TEXT_DESCENT));
+
+  const padX = fontSize * TEXT_MATCH_PAD_X;
+  return {
+    x: transform[4] + startOffset - padX,
+    y: transform[5] + descent * fontSize,
+    width: endOffset - startOffset + padX * 2,
+    height: Math.max(item.height || 0, (ascent - descent) * fontSize)
+  };
 }
 
 /**
@@ -729,18 +832,12 @@ export async function scanPdfForSensitiveData(
 
     const textContent = await page.getTextContent();
     const items = textContent.items as any[];
+    const textStyles = ((textContent as any).styles || {}) as Record<string, any>;
 
     // 2. Process each text item on the page
     for (const item of items) {
       const text = item.str;
       if (!text || text.trim() === '') continue;
-
-      const transform = item.transform; // [scaleX, skewY, skewX, scaleY, tx, ty]
-      const originX = transform[4];
-      const originY = transform[5];
-      const totalWidth = item.width || Math.abs(transform[0]) * text.length * 0.5;
-      const fontSize = Math.abs(transform[3]) || Math.abs(transform[0]) || 12;
-      const totalChars = text.length;
 
       // Run each active text rule against the text item
       for (const rule of activeTextRules) {
@@ -758,11 +855,8 @@ export async function scanPdfForSensitiveData(
             const startCharIdx = match.index;
             const endCharIdx = match.index + matchedText.length;
 
-            // Compute sub-bounding box proportional to character indices
-            const charWidth = totalChars > 0 ? totalWidth / totalChars : fontSize * 0.6;
-            const matchX = originX + (startCharIdx * charWidth);
-            const matchWidth = (endCharIdx - startCharIdx) * charWidth;
-            const matchHeight = Math.max(item.height || fontSize, fontSize * 0.9);
+            // Sub-bounding box of the matched characters (measured glyph widths, ascent to descent)
+            const box = measureTextMatchBox(item, textStyles[item.fontName], startCharIdx, endCharIdx);
 
             detectedMatches.push({
               id: `match-${pageIdx}-${matchIdCounter++}`,
@@ -770,10 +864,10 @@ export async function scanPdfForSensitiveData(
               ruleName: rule.name,
               matchedText,
               pageIndex: pageIdx,
-              x: matchX,
-              y: originY,
-              width: Math.max(matchWidth, 12),
-              height: matchHeight,
+              x: box.x,
+              y: box.y,
+              width: Math.max(box.width, 12),
+              height: box.height,
               selected: true
             });
 
@@ -1065,17 +1159,20 @@ async function extractNativePdfImageObject(
 // Remember unreachable external image URLs so large multi-image PDFs never stall on dead links
 const failedExternalUrlsCache = new Set<string>();
 
+// Synthetic placeholder link used by the built-in demo PDF; never fetched
+const isDemoPlaceholderImageUrl = (url: string) => url.includes('d3a1545c382c8b.cloudfront.net');
+
 /**
  * Fetch the linked original full-resolution image via our server-side CORS-free proxy
- * (`/api/proxy-image?url=...`) or direct browser fetch when a PDF thumbnail links to an
- * external server image (e.g., CloudFront / S3 / CDN attachment URL).
+ * (`/api/proxy-image?url=...`, only when a server is available) or direct browser fetch when a
+ * PDF thumbnail links to an external server image (e.g., CloudFront / S3 / CDN attachment URL).
  */
 async function tryFetchLinkedOriginalImage(
   url?: string
 ): Promise<{ dataUrl: string; width: number; height: number } | null> {
   if (!url || typeof document === 'undefined' || !/^https?:\/\//i.test(url)) return null;
   // Skip synthetic demo placeholder URL or previously failed URLs
-  if (url.includes('d3a1545c382c8b.cloudfront.net') || failedExternalUrlsCache.has(url)) return null;
+  if (isDemoPlaceholderImageUrl(url) || failedExternalUrlsCache.has(url)) return null;
 
   const loadViaImageElement = (srcUrl: string, timeoutMs: number) =>
     new Promise<{ dataUrl: string; width: number; height: number } | null>((resolve) => {
@@ -1120,10 +1217,12 @@ async function tryFetchLinkedOriginalImage(
       img.src = srcUrl;
     });
 
-  // 1. Try server-side CORS-free proxy first (`/api/proxy-image?url=...`)
-  const proxyUrl = `/api/proxy-image?url=${encodeURIComponent(url)}`;
-  const viaProxy = await loadViaImageElement(proxyUrl, 2500);
-  if (viaProxy) return viaProxy;
+  // 1. Try server-side CORS-free proxy first (`/api/proxy-image?url=...`); static builds have none
+  const proxyUrl = getApiProxyUrl('proxy-image', url);
+  if (proxyUrl) {
+    const viaProxy = await loadViaImageElement(proxyUrl, 2500);
+    if (viaProxy) return viaProxy;
+  }
 
   // 2. Fallback to direct CORS image load
   const viaDirect = await loadViaImageElement(url, 1500);
@@ -1561,6 +1660,115 @@ async function prepareImageForHighSensitivityOcr(
 
 
 
+// "Bearer" / "Basic" in an Authorization header
+const AUTH_SCHEME_WORD = /^(?:bearer|basic)$/i;
+const MAX_WRAPPED_TOKEN_ROWS = 3;
+
+/**
+ * Rows a wrapped Authorization token continues on. DevTools puts "Bearer" in the value column and,
+ * when the token is too long, the rest of it on the rows below, starting at the same x. Those
+ * pieces look like ordinary words, so no pattern can catch them; they are found by position.
+ * Only when the header name ("Authorization") is on the scheme word's row, so a heading
+ * "Basic" above plain text is never touched. A row ends the run when it starts at another x,
+ * sits after a gap, is a label, or has a header name of its own on the left (the next header).
+ * Also the piece right after a token that OCR split off on the same row.
+ */
+function findWrappedAuthTokenLines(
+  lines: RawOcrLineItem[],
+  roles: ResolvedOcrLine[],
+  tokenPattern: RegExp
+): Set<number> {
+  type Box = { x0: number; y0: number; x1: number; y1: number };
+  const found = new Set<number>();
+  const height = (b: Box) => Math.max(4, b.y1 - b.y0);
+  const midY = (b: Box) => (b.y0 + b.y1) / 2;
+  const sameRow = (a: Box, b: Box) => Math.abs(midY(a) - midY(b)) <= Math.min(height(a), height(b)) * 0.7;
+
+  lines.forEach((line, i) => {
+    const words = line.words || [];
+    const k = words.findIndex(w => AUTH_SCHEME_WORD.test(String(w.text || '').replace(/[^A-Za-z]/g, '')));
+    if (k === -1 || !line.bbox) return;
+    const scheme = words[k];
+
+    // The header name: earlier on this line ("authorization: Bearer"), or the nearest line to the left
+    const before = words.slice(0, k).map(w => w.text).join(' ');
+    let nameColX0: number;
+    if (/auth/i.test(before)) {
+      nameColX0 = line.bbox.x0;
+    } else {
+      const left = lines
+        .filter((o, j) => j !== i && o.bbox && o.bbox.x1 <= scheme.bbox.x0 && sameRow(o.bbox, line.bbox))
+        .sort((a, b) => b.bbox.x1 - a.bbox.x1)[0];
+      if (!left || !/auth/i.test(left.text)) return;
+      nameColX0 = left.bbox.x0;
+    }
+
+    const startX = scheme.bbox.x0;
+    const tol = Math.max(4, height(scheme.bbox) * 0.8);
+    let rowAbove: Box = line.bbox;
+    for (let row = 0; row < MAX_WRAPPED_TOKEN_ROWS; row++) {
+      // First line below that starts in the token's column
+      let next = -1;
+      lines.forEach((o, j) => {
+        if (!o.bbox || o.bbox.y0 <= midY(rowAbove) || Math.abs(o.bbox.x0 - startX) > tol) return;
+        if (next === -1 || o.bbox.y0 < lines[next].bbox.y0) next = j;
+      });
+      if (next === -1 || roles[next].role === 'label') break;
+      const nb = lines[next].bbox;
+      if (nb.y0 - rowAbove.y1 > height(nb) * 1.5) break;
+      const hasOwnName = lines.some(
+        (o, j) => j !== next && o.bbox && sameRow(o.bbox, nb) && o.bbox.x0 >= nameColX0 - tol && o.bbox.x1 <= startX
+      );
+      if (hasOwnName) break;
+
+      // The row: this piece and the pieces right after it (OCR splits a token at odd characters)
+      found.add(next);
+      let rowBox: Box = { ...nb };
+      const rest = lines
+        .map((o, j) => ({ o, j }))
+        .filter(({ o, j }) => j !== next && o.bbox && o.bbox.x0 > nb.x0 && sameRow(o.bbox, nb))
+        .sort((a, b) => a.o.bbox.x0 - b.o.bbox.x0);
+      for (const { o, j } of rest) {
+        if (o.bbox.x0 - rowBox.x1 > height(nb) * 4 || roles[j].role === 'label') break;
+        found.add(j);
+        rowBox = { x0: rowBox.x0, y0: Math.min(rowBox.y0, o.bbox.y0), x1: o.bbox.x1, y1: Math.max(rowBox.y1, o.bbox.y1) };
+      }
+      rowAbove = rowBox;
+    }
+  });
+
+  // A token OCR split in two on its own row (a JWT read as "eyJ… eyJ…" + "signature"): the single
+  // word right after a line whose token match runs to its end belongs to the same token
+  lines.forEach((line, i) => {
+    const text = String(line.text || '').trim();
+    if (!text || !line.bbox) return;
+    const re = new RegExp(tokenPattern.source, 'g');
+    let endsWithToken = false;
+    for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+      if (!m[0]) {
+        re.lastIndex++;
+        continue;
+      }
+      if (m.index + m[0].length >= text.length) endsWithToken = true;
+    }
+    if (!endsWithToken) return;
+    let rightEdge = line.bbox.x1;
+    for (let n = 0; n < 2; n++) {
+      const next = lines
+        .map((o, j) => ({ o, j }))
+        .filter(({ o, j }) => j !== i && o.bbox && o.bbox.x0 >= rightEdge - 2 && sameRow(o.bbox, line.bbox))
+        .sort((a, b) => a.o.bbox.x0 - b.o.bbox.x0)[0];
+      if (!next) break;
+      const word = String(next.o.text || '').trim();
+      const gap = next.o.bbox.x0 - rightEdge;
+      if (gap > height(line.bbox) * 1.2 || /\s/.test(word) || word.length < 4 || roles[next.j].role === 'label') break;
+      found.add(next.j);
+      rightEdge = next.o.bbox.x1;
+    }
+  });
+  return found;
+}
+
 /**
  * Decide which OCR lines inside an image are redacted under the current rules:
  * - Regex rule matches (NIK, phone, email…) are always redacted.
@@ -1615,6 +1823,33 @@ export function evaluateOcrLinesAgainstRules(
   // Lines were split and cleaned at scan time; layout indexes refer to this exact array
   const roles = resolveOcrFieldRoles(rawOcrLines, sensitiveLabels);
   const valueGroupOf = new Map<string, number>();
+  const authTokenRule = rules.find(r => r.enabled && r.id === 'auth_tokens');
+  let wrappedTokenLines = new Set<number>();
+  if (authTokenRule) {
+    try {
+      wrappedTokenLines = findWrappedAuthTokenLines(rawOcrLines, roles, new RegExp(authTokenRule.pattern, 'g'));
+    } catch {
+      // Ignore invalid regex syntax while user is typing
+    }
+  }
+
+  // A value's box may grow to where its ink ends, but never onto a label on the same row
+  // (the ink search can't tell "Jabatan  Staf" apart and would run over the label).
+  // It is never trimmed inside the text OCR itself found.
+  const labelLineIdx = rawOcrLines.map((_, i) => i).filter(i => roles[i].role === 'label' && rawOcrLines[i].bbox);
+  const keepOffLabels = (lineIdx: number, box: { x0: number; y0: number; x1: number; y1: number }) => {
+    const own = rawOcrLines[lineIdx].bbox;
+    let { x0, x1 } = box;
+    for (const j of labelLineIdx) {
+      if (j === lineIdx) continue;
+      const lb = rawOcrLines[j].bbox;
+      const overlapY = Math.min(own.y1, lb.y1) - Math.max(own.y0, lb.y0);
+      if (overlapY < Math.min(own.y1 - own.y0, lb.y1 - lb.y0) * 0.5) continue;
+      if (lb.x1 <= own.x0 + 1) x0 = Math.max(x0, Math.min(own.x0, lb.x1 + 1));
+      else if (lb.x0 >= own.x1 - 1) x1 = Math.min(x1, Math.max(own.x1, lb.x0 - 1));
+    }
+    return { ...box, x0, x1 };
+  };
 
   for (let lineIdx = 0; lineIdx < rawOcrLines.length; lineIdx++) {
     const line = rawOcrLines[lineIdx];
@@ -1624,8 +1859,10 @@ export function evaluateOcrLinesAgainstRules(
     if (!bbox) continue;
 
     const { role, pairedLabel, sensitive, inlineValueFromWord } = roles[lineIdx];
+    // The rest of an Authorization token on the row(s) below "Bearer": always a value to redact
+    const wrappedToken = wrappedTokenLines.has(lineIdx);
     const fieldType: OcrFieldType =
-      role === 'value' ? 'input_value' : role === 'label' ? 'label' : 'header_or_note';
+      role === 'value' || wrappedToken ? 'input_value' : role === 'label' ? 'label' : 'header_or_note';
 
     // Key and value read as one line: readable key, redacted value
     if (inlineValueFromWord !== undefined && line.words.length > inlineValueFromWord) {
@@ -1752,10 +1989,13 @@ export function evaluateOcrLinesAgainstRules(
     if (fieldType === 'input_value') {
       // Sized to the measured ink, so letters OCR missed at either end are covered too
       const inkBox = line.layout?.inkBox;
-      const { x0, y0, x1, y1 } = computeFullCoverageBox(inkBox ?? bbox, inkBox ? undefined : line.words, imgW, imgH);
+      const { x0, y0, x1, y1 } = keepOffLabels(
+        lineIdx,
+        computeFullCoverageBox(inkBox ?? bbox, inkBox ? undefined : line.words, imgW, imgH)
+      );
       if (x1 > x0 && y1 > y0) {
         const matchedRuleInfo = lineMatches[0];
-        const autoRedact = sensitive || Boolean(matchedRuleInfo) || strictInputs;
+        const autoRedact = sensitive || Boolean(matchedRuleInfo) || strictInputs || wrappedToken;
         if (roles[lineIdx].group !== undefined) valueGroupOf.set(`ocr-input-${subIdx}`, roles[lineIdx].group!);
         subBoxes.push({
           id: `ocr-input-${subIdx++}`,
@@ -1765,11 +2005,15 @@ export function evaluateOcrLinesAgainstRules(
           pairedLabel,
           ruleId: matchedRuleInfo
             ? matchedRuleInfo.ruleId
+            : wrappedToken
+            ? 'auth_tokens'
             : sensitive
             ? 'sensitive_fields'
             : 'form_input_value',
           ruleName: matchedRuleInfo
             ? `${matchedRuleInfo.ruleName}${pairedLabel ? ` • ${pairedLabel}` : ''}`
+            : wrappedToken && authTokenRule
+            ? `${authTokenRule.name} • wrapped token`
             : sensitive
             ? `Sensitive Field • ${pairedLabel}`
             : pairedLabel
@@ -1859,7 +2103,51 @@ export function evaluateOcrLinesAgainstRules(
     }
   }
 
+  joinTouchingValuePieces(subBoxes, imgW, imgH, [...new Set([...DEFAULT_SENSITIVE_LABELS, ...sensitiveLabels])]);
   return mergeValuePiecesPerRow(subBoxes, valueGroupOf);
+}
+
+// Pieces closer than this (times the text height) to a redacted box are part of the same value
+const JOIN_GAP_RATIO = 0.4;
+
+/**
+ * One value that OCR read as several pieces: a piece left unticked (it had no label of its own)
+ * that overlaps or touches a redacted box on the same row is the rest of that value ("…Santoso"
+ * after "Budi"), so it is redacted too. A piece that is itself a field label ("Jabatan") never is.
+ * Repeats, so a chain of pieces is followed to its end.
+ */
+function joinTouchingValuePieces(boxes: InImageSubBox[], imgW: number, imgH: number, labelWords: string[]): void {
+  const px = (b: InImageSubBox) => ({
+    x0: b.xRatio * imgW,
+    x1: (b.xRatio + b.wRatio) * imgW,
+    y0: b.yRatio * imgH,
+    y1: (b.yRatio + b.hRatio) * imgH
+  });
+  const isOcrBox = (b: InImageSubBox) => b.fieldType !== 'face' && !b.id.startsWith('custom-');
+  const touches = (a: ReturnType<typeof px>, b: ReturnType<typeof px>) => {
+    const ha = a.y1 - a.y0;
+    const hb = b.y1 - b.y0;
+    // Pieces of one text are about the same height; a tall OCR box is something else (a panel, an icon)
+    if (ha > hb * 1.6 || ha < hb * 0.6) return false;
+    const h = Math.min(ha, hb);
+    const overlapY = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+    const gapX = Math.max(a.x0, b.x0) - Math.min(a.x1, b.x1);
+    return overlapY >= h * 0.5 && gapX <= h * JOIN_GAP_RATIO;
+  };
+  for (let changed = true, guard = 0; changed && guard < 10; guard++) {
+    changed = false;
+    for (const piece of boxes) {
+      if (piece.selected || piece.fieldType !== 'input_value' || !isOcrBox(piece)) continue;
+      if (matchesAnyLabel(piece.label, labelWords, false)) continue;
+      const a = px(piece);
+      const host = boxes.find(b => b !== piece && b.selected && isOcrBox(b) && touches(a, px(b)));
+      if (!host) continue;
+      piece.selected = true;
+      piece.ruleId = host.ruleId;
+      piece.ruleName = `${host.ruleName} • joined piece`;
+      changed = true;
+    }
+  }
 }
 
 /**
@@ -2363,6 +2651,7 @@ export async function autoScanImagesWithOcr(
         let baseDataUrl = '';
         let imgW = 0;
         let imgH = 0;
+        let linkedImageUnavailable = false;
 
         // 0. HIGHEST PRIORITY: If the PDF thumbnail has a linked full-size image URL, fetch via proxy
         if (imgMatch.linkedUri) {
@@ -2371,6 +2660,8 @@ export async function autoScanImagesWithOcr(
             baseDataUrl = linkedOriginal.dataUrl;
             imgW = linkedOriginal.width;
             imgH = linkedOriginal.height;
+          } else {
+            linkedImageUnavailable = !isDemoPlaceholderImageUrl(imgMatch.linkedUri);
           }
         }
 
@@ -2439,6 +2730,7 @@ export async function autoScanImagesWithOcr(
           redactedImageDataUrl: baseDataUrl,
           imagePixelWidth: imgW,
           imagePixelHeight: imgH,
+          linkedImageUnavailable,
           imageMode: 'partial',
           createLocalFullSizePage: true
         };
@@ -2463,7 +2755,9 @@ export async function autoScanImagesWithOcr(
             engine,
             rawFaceBoxes,
             {
-              secondPass: totalImages <= 12 ? 'always' : 'if-sparse',
+              // Always run the second pass: it reads values inside input boxes,
+              // and skipping it on image-heavy PDFs (>12 images) missed real data.
+              secondPass: 'always',
               progressPrefix: `Image ${processedCount}/${totalImages}:`,
               onProgress
             }
@@ -2496,6 +2790,7 @@ export async function autoScanImagesWithOcr(
           rawFaceBoxes,
           subBoxes,
           ocrEngineUsed: usedEngine,
+          linkedImageUnavailable,
           imageMode: 'partial',
           createLocalFullSizePage: true
         };
