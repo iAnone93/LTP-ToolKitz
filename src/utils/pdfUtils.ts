@@ -89,7 +89,7 @@ export const insertTablesIntoPDF = async (
       const page = pages[placement.pageIndex];
       if (!page) continue;
 
-      const fontSize = 10;
+      const defaultFontSize = 10;
       const cellPadding = 5;
       
       // Data Normalization
@@ -195,7 +195,9 @@ export const insertTablesIntoPDF = async (
 
           const content = getContent(r, c);
           const style = getStyle(r, c);
-          
+          // Each cell can have its own text size (bigger/smaller buttons in the cell toolbar)
+          const fontSize = style.fontSize ?? defaultFontSize;
+
           // -- Alignment and Text Drawing --
           const font = getFont(style);
           
@@ -238,8 +240,8 @@ export const insertTablesIntoPDF = async (
           // Draw Underline
           if (style.underline) {
             page.drawLine({
-              start: { x: textX, y: textY - 2 },
-              end: { x: textX + textWidth, y: textY - 2 },
+              start: { x: textX, y: textY - Math.max(2, fontSize * 0.2) },
+              end: { x: textX + textWidth, y: textY - Math.max(2, fontSize * 0.2) },
               thickness: 0.75,
               color: rgb(0, 0, 0),
             });

@@ -5,8 +5,16 @@ import {
   Plus, Merge as MergeIcon, Split, Trash2, Eraser, Columns, Rows,
   Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, 
   ArrowUpToLine, ArrowDownToLine, AlignVerticalJustifyCenter, Move,
-  ArrowDownRight, Copy, ClipboardPaste, ClipboardCopy, CopyPlus
+  ArrowDownRight, Copy, ClipboardPaste, ClipboardCopy, CopyPlus,
+  AArrowUp, AArrowDown
 } from 'lucide-react';
+
+// Text size limits and step for the bigger/smaller buttons (PDF points)
+const MIN_FONT_SIZE = 6;
+const MAX_FONT_SIZE = 28;
+const FONT_SIZE_STEP = 1;
+// Same padding the PDF export puts around cell text
+const CELL_PADDING = 5;
 
 interface TableOverlayProps {
   data: TableData;
@@ -80,7 +88,7 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
     startRowHeights: number[];
   } | null>(null);
 
-  const scaledFontSize = FONT_SIZE * scale;
+  const scaledFontSizeOf = (style: CellStyle) => (style.fontSize ?? FONT_SIZE) * scale;
 
   const displayColWidths = draggingWidths || colWidths;
   const displayRowHeights = draggingHeights || rowHeights;
@@ -160,6 +168,34 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
     });
   };
 
+  // Row heights with every row grown just enough for the text sizes in it (a merged cell grows its
+  // last row). Rows never shrink here, so a height set by hand stays.
+  const growRowsToFit = (cellStyles: Record<string, CellStyle>, heights: number[]): number[] => {
+    const next = [...heights];
+    for (const [key, cellStyle] of Object.entries(cellStyles)) {
+      if (!cellStyle.fontSize) continue;
+      const [r, c] = key.split(',').map(Number);
+      if (!(r < next.length) || isHiddenByMerge(r, c)) continue;
+      const merge = getMergeStart(r, c);
+      const lastRow = Math.min(next.length - 1, r + (merge ? merge.rowSpan : 1) - 1);
+      const spanHeight = next.slice(r, lastRow + 1).reduce((sum, h) => sum + h, 0);
+      const needed = Math.ceil(cellStyle.fontSize * 1.25 + 2 * CELL_PADDING);
+      if (needed > spanHeight) next[lastRow] += needed - spanHeight;
+    }
+    return next;
+  };
+
+  // Bigger/smaller text for one cell; the row grows when the text no longer fits. One change, one undo step.
+  const changeFontSize = (r: number, c: number, delta: number) => {
+    const key = `${r},${c}`;
+    const current = styles[key]?.fontSize ?? FONT_SIZE;
+    const next = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, current + delta));
+    if (next === current) return;
+
+    const newStyles = { ...styles, [key]: { ...(styles[key] || {}), fontSize: next } };
+    onChange({ ...data, styles: newStyles, rowHeights: growRowsToFit(newStyles, rowHeights) });
+  };
+
   const isHiddenByMerge = (r: number, c: number) => {
     return merges.some(m => 
       r >= m.row && r < m.row + m.rowSpan &&
@@ -221,7 +257,7 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
              }
          }
 
-         onChange({ ...data, headers: newHeaders, rows: newRows, styles: newStyles });
+         onChange({ ...data, headers: newHeaders, rows: newRows, styles: newStyles, rowHeights: growRowsToFit(newStyles, rowHeights) });
       }
     };
 
@@ -287,7 +323,8 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
       }
     }
 
-    onChange({ ...data, styles: newStyles });
+    // A pasted text size can be too tall for the target row, so rows grow like with the size buttons
+    onChange({ ...data, styles: newStyles, rowHeights: growRowsToFit(newStyles, rowHeights) });
   };
 
   // --- Structure Mutation ---
@@ -355,6 +392,20 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
     onChange({ ...data, headers: newHeaders, rows: newRows });
   };
 
+  // Cell formatting is stored by position ("row,col"). After deleting rows or columns first..first+count-1,
+  // drop the deleted cells' formatting and move the formatting after them back, so it stays with its text.
+  const shiftStylesAfterDelete = (axis: 'row' | 'col', first: number, count: number): Record<string, CellStyle> => {
+    const shifted: Record<string, CellStyle> = {};
+    for (const [key, cellStyle] of Object.entries(styles)) {
+      const [r, c] = key.split(',').map(Number);
+      const index = axis === 'row' ? r : c;
+      if (index >= first && index < first + count) continue;
+      const moved = index >= first + count ? index - count : index;
+      shifted[axis === 'row' ? `${moved},${c}` : `${r},${moved}`] = cellStyle;
+    }
+    return shifted;
+  };
+
   const deleteRows = () => {
     if (!selection) return;
     const r1 = Math.min(selection.start.r, selection.end.r);
@@ -401,7 +452,8 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
         return acc;
     }, [] as typeof merges);
 
-    onChange({ ...data, headers: newHeaders, rows: newRows, rowHeights: newHeights, merges: newMerges });
+    // Same rule for both cases: with the header deleted, the row that becomes the header keeps its own formatting
+    onChange({ ...data, headers: newHeaders, rows: newRows, rowHeights: newHeights, merges: newMerges, styles: shiftStylesAfterDelete('row', r1, count) });
     setSelection(null);
   };
 
@@ -435,7 +487,7 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
         return acc;
     }, [] as typeof merges);
 
-    onChange({ ...data, headers: newHeaders, rows: newRows, columnWidths: newWidths, merges: newMerges });
+    onChange({ ...data, headers: newHeaders, rows: newRows, columnWidths: newWidths, merges: newMerges, styles: shiftStylesAfterDelete('col', c1, count) });
     setSelection(null);
   };
 
@@ -708,7 +760,8 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
             {/* Editing Toolbar */}
             {isEditing && (
                 <div 
-                className="absolute z-50 bg-white border border-gray-200 text-gray-700 rounded-md shadow-xl flex items-center p-1 gap-1 min-w-max" 
+                // Above the column/row resize strips (z-[60]): a toolbar button over a column border must get the click
+                className="absolute z-[75] bg-white border border-gray-200 text-gray-700 rounded-md shadow-xl flex items-center p-1 gap-1 min-w-max"
                 style={getEditingToolbarStyle(r, c)}
                 onMouseDown={(e) => e.preventDefault()} // Critical: prevents input blur
                 >
@@ -730,6 +783,23 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
                              onClick={() => updateStyle(r, c, { underline: !currentStyle.underline })}
                              title="Underline"
                           ><Underline size={14} /></button>
+                      </div>
+
+                      {/* Text size: smaller / bigger */}
+                      <div className="flex gap-0.5 border-r border-gray-200 pr-1 pl-1">
+                          <button
+                             className="p-1 rounded hover:bg-gray-100 aria-disabled:opacity-30 aria-disabled:hover:bg-transparent aria-disabled:cursor-default"
+                             onClick={() => changeFontSize(r, c, -FONT_SIZE_STEP)}
+                             // aria-disabled, not disabled: a disabled button lets the click blur the editor and close it
+                             aria-disabled={(currentStyle.fontSize ?? FONT_SIZE) <= MIN_FONT_SIZE}
+                             title={`Smaller text (now ${currentStyle.fontSize ?? FONT_SIZE} pt)`}
+                          ><AArrowDown size={14} /></button>
+                          <button
+                             className="p-1 rounded hover:bg-gray-100 aria-disabled:opacity-30 aria-disabled:hover:bg-transparent aria-disabled:cursor-default"
+                             onClick={() => changeFontSize(r, c, FONT_SIZE_STEP)}
+                             aria-disabled={(currentStyle.fontSize ?? FONT_SIZE) >= MAX_FONT_SIZE}
+                             title={`Bigger text (now ${currentStyle.fontSize ?? FONT_SIZE} pt)`}
+                          ><AArrowUp size={14} /></button>
                       </div>
 
                       {/* H-Align */}
@@ -784,7 +854,7 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
                     }}
                     className={`w-full bg-white border-none px-1 focus:ring-2 focus:ring-blue-500 focus:ring-inset z-20 ${r === 0 ? 'text-center' : ''}`}
                     style={{ 
-                        fontSize: scaledFontSize,
+                        fontSize: scaledFontSizeOf(currentStyle),
                         fontWeight: cssStyle.fontWeight,
                         fontStyle: cssStyle.fontStyle,
                         textDecoration: cssStyle.textDecoration,
@@ -795,7 +865,7 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
                 <div 
                     className={`w-full p-1 overflow-hidden text-ellipsis whitespace-nowrap cursor-cell ${r === 0 ? 'text-center' : ''}`}
                     style={{ 
-                        fontSize: scaledFontSize,
+                        fontSize: scaledFontSizeOf(currentStyle),
                         fontWeight: cssStyle.fontWeight,
                         fontStyle: cssStyle.fontStyle,
                         textDecoration: cssStyle.textDecoration,

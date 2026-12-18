@@ -12,6 +12,7 @@ export interface CellStyle {
   underline?: boolean;
   align?: 'left' | 'center' | 'right';
   vAlign?: 'top' | 'middle' | 'bottom';
+  fontSize?: number; // Text size in PDF points; 10 when not set
 }
 
 export interface TableData {
