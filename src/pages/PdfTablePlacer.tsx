@@ -21,11 +21,14 @@ import {
   RefreshCw,
   CopyPlus,
   ClipboardCopy,
-  ClipboardPaste
+  ClipboardPaste,
+  Type,
+  RotateCcw
 } from 'lucide-react';
 import PDFPreview from '../components/PdfTablePlacer/PDFPreview';
 import { readFileAsArrayBuffer, insertTablesIntoPDF } from '../utils/pdfUtils';
-import { TableData, Placement, ProcessingStatus, SignatureData, PlacedTable } from '../types';
+import { TableData, Placement, ProcessingStatus, SignatureData, PlacedTable, PageSlot, TextBoxData, LineEdit } from '../types';
+import { layoutTextBox, unsupportedCharacters, TEXT_BOX_DEFAULT_WIDTH, TEXT_BOX_FONT_SIZE } from '../utils/textBoxLayout';
 import ImageProcessorModal from '../components/PdfTablePlacer/ImageProcessorModal';
 
 /** A table's content; where it sits is tracked separately so dragging doesn't fill the undo history */
@@ -34,12 +37,33 @@ interface TableItem {
   data: TableData;
 }
 
+/** What undoing the latest added or removed blank page needs */
+type PageUndo =
+  | { kind: 'insert'; slotId: string }
+  | {
+      kind: 'remove';
+      slot: PageSlot;
+      index: number;
+      placements: Record<string, Placement>; // table positions that were on the page
+      signatures: SignatureData[];
+      textBoxes: TextBoxData[];
+      tables: { item: TableItem; at: number }[]; // tables taken out of the list, with their place in it
+      placeByClick: boolean;
+    };
+
+// How long the "page added / removed" notice, with its Undo, stays up
+const PAGE_NOTICE_MS = 6000;
+
 const FIRST_TABLE_ID = 'table-1';
 const DEFAULT_PLACEMENT: Omit<Placement, 'pageIndex'> = { x: 60, y: 540, pageWidth: 612, pageHeight: 792 };
 // A duplicate (or a second paste on the same spot) lands this far right and down, so both stay visible
 const COPY_OFFSET = 20;
 
 const newTableId = () => `table-${Math.random().toString(36).substring(2, 11)}`;
+const newLineEditId = () => `line-${Math.random().toString(36).substring(2, 11)}`;
+const newTextBoxId = () => `text-${Math.random().toString(36).substring(2, 11)}`;
+const newPageId = () => `page-${Math.random().toString(36).substring(2, 11)}`;
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
 const cloneTableData = (data: TableData): TableData => JSON.parse(JSON.stringify(data));
 
 // Initial Data with Dimensions
@@ -54,7 +78,7 @@ const INITIAL_TABLE_DATA: TableData = {
   styles: {}
 };
 
-type StudioTab = 'table' | 'signatures' | 'document';
+type StudioTab = 'table' | 'signatures' | 'text' | 'document';
 
 const TABLE_PRESETS: { id: string; name: string; desc: string; data: TableData }[] = [
   {
@@ -135,11 +159,27 @@ const PdfTablePlacer: React.FC = () => {
   const [signatureModalOpen, setSignatureModalOpen] = useState<boolean>(false);
   const [signatureFileToProcess, setSignatureFileToProcess] = useState<File | null>(null);
 
+  // Text typed onto the pages, and the one being typed in
+  const [textBoxes, setTextBoxes] = useState<TextBoxData[]>([]);
+  const [editingTextBoxId, setEditingTextBoxId] = useState<string | null>(null);
+  // Lines of the PDF's own text that were replaced, and the one being typed in
+  const [lineEdits, setLineEdits] = useState<LineEdit[]>([]);
+  const [editingLineEditId, setEditingLineEditId] = useState<string | null>(null);
+  // The question asked at download when lines were replaced: flatten those pages, or keep them as text
+  const [flattenQuestionOpen, setFlattenQuestionOpen] = useState(false);
+
   // Whether a click on the page places the unplaced table; off after the user removes the last table
   const [placeByClick, setPlaceByClick] = useState<boolean>(true);
 
   // Active Page State
   const [activePageIndex, setActivePageIndex] = useState<number>(0);
+
+  // The document's sheets in order: the uploaded pages plus added blank pages. A table's or
+  // signature's pageIndex is its sheet's place in this list.
+  const [pageSlots, setPageSlots] = useState<PageSlot[]>([]);
+  // The latest blank page added or removed, with an Undo offered for a few seconds
+  const [pageNotice, setPageNotice] = useState<{ text: string; undo: PageUndo | null } | null>(null);
+  const pageNoticeTimerRef = useRef<number | undefined>(undefined);
 
   // Inspector Studio Tabs
   const [activeStudioTab, setActiveStudioTab] = useState<StudioTab>('table');
@@ -160,6 +200,13 @@ const PdfTablePlacer: React.FC = () => {
   const placedTables: PlacedTable[] = tables
     .filter(t => placements[t.id])
     .map(t => ({ ...t, placement: placements[t.id] }));
+  // Something to download: a table, a signature or an added blank page
+  const hasChanges =
+    placedTables.length > 0 ||
+    signatures.length > 0 ||
+    textBoxes.some(b => b.text.trim()) ||
+    lineEdits.length > 0 ||
+    pageSlots.some(s => s.kind === 'blank');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -224,9 +271,9 @@ const PdfTablePlacer: React.FC = () => {
     showTableNotice(`Table pasted on page ${activePageIndex + 1}`);
   };
 
-  // A spot centred in the part of the page that is on screen, so a new table shows up where the user
-  // is looking even when scrolled far down a long page; the default spot when the page isn't on screen
-  const visibleSpotOnPage = (pageIndex: number, data: TableData): Placement => {
+  // A spot centred in the part of the page that is on screen, so a new table (or text box) shows up where
+  // the user is looking even when scrolled far down a long page; the default spot when the page isn't on screen
+  const visibleSpotOnPage = (pageIndex: number, size: { width: number; height: number }): Placement => {
     const fallback: Placement = { ...DEFAULT_PLACEMENT, pageIndex };
     const pageEl = document.getElementById(`pdf-page-${pageIndex}`);
     if (!pageEl) return fallback;
@@ -242,8 +289,8 @@ const PdfTablePlacer: React.FC = () => {
 
     const pageWidth = page.width / scale;
     const pageHeight = page.height / scale;
-    const tableWidth = data.columnWidths.reduce((sum, w) => sum + w, 0);
-    const tableHeight = data.rowHeights.reduce((sum, h) => sum + h, 0);
+    const tableWidth = size.width;
+    const tableHeight = size.height;
     const centreX = ((left + right) / 2 - page.left) / scale;
     const centreFromTop = ((top + bottom) / 2 - page.top) / scale;
     // Keep the whole table on the page
@@ -259,7 +306,11 @@ const PdfTablePlacer: React.FC = () => {
     const item: TableItem = { id: newTableId(), data: cloneTableData(INITIAL_TABLE_DATA) };
     // A removed table waiting to be placed again is dropped (undo brings it back), so the list only holds tables on the document
     commitTables([...tables.filter(t => placements[t.id]), item]);
-    setTablePlacement(item.id, findFreeSpot(visibleSpotOnPage(activePageIndex, item.data), false));
+    const tableSize = {
+      width: item.data.columnWidths.reduce((sum, w) => sum + w, 0),
+      height: item.data.rowHeights.reduce((sum, h) => sum + h, 0)
+    };
+    setTablePlacement(item.id, findFreeSpot(visibleSpotOnPage(activePageIndex, tableSize), false));
     setActiveTableId(item.id);
     showTableNotice(`New table added on page ${activePageIndex + 1}`);
   };
@@ -280,6 +331,122 @@ const PdfTablePlacer: React.FC = () => {
       });
       setPlaceByClick(false);
     }
+  };
+
+  // --- Blank Pages ---
+
+  // A newly read PDF starts as just its own pages
+  const handleDocumentLoaded = useCallback((pageCount: number) => {
+    setPageSlots(Array.from({ length: pageCount }, (_, i): PageSlot => ({ kind: 'original', sourceIndex: i })));
+  }, []);
+
+  const showPageNotice = (text: string, undo: PageUndo | null) => {
+    window.clearTimeout(pageNoticeTimerRef.current);
+    setPageNotice({ text, undo });
+    pageNoticeTimerRef.current = window.setTimeout(() => setPageNotice(null), PAGE_NOTICE_MS);
+  };
+
+  useEffect(() => () => window.clearTimeout(pageNoticeTimerRef.current), []);
+
+  // Moves every table position and signature on page `from` or later by `delta` pages,
+  // so they stay on the same sheet when a page is added or removed before it
+  const shiftPagesFrom = (from: number, delta: number) => {
+    setPlacements(prev =>
+      Object.fromEntries(
+        Object.entries(prev).map(([id, p]) => [id, p.pageIndex >= from ? { ...p, pageIndex: p.pageIndex + delta } : p])
+      )
+    );
+    setSignatures(prev => prev.map(s => (s.pageIndex >= from ? { ...s, pageIndex: s.pageIndex + delta } : s)));
+    setTextBoxes(prev => prev.map(b => (b.pageIndex >= from ? { ...b, pageIndex: b.pageIndex + delta } : b)));
+  };
+
+  // Adds a blank page so it becomes page `at` (0-based)
+  const insertBlankPage = (at: number, size: { width: number; height: number }) => {
+    const slot: PageSlot = { kind: 'blank', id: newPageId(), width: size.width, height: size.height };
+    setPageSlots(prev => [...prev.slice(0, at), slot, ...prev.slice(at)]);
+    shiftPagesFrom(at, 1);
+    showPageNotice(`Blank page added as page ${at + 1}`, { kind: 'insert', slotId: slot.id });
+  };
+
+  // Removes an added blank page and, after asking, the tables and signatures on it
+  const removeBlankPage = (id: string, offerUndo: boolean = true) => {
+    const index = pageSlots.findIndex(s => s.kind === 'blank' && s.id === id);
+    if (index === -1) return;
+    const pageTables = tables.filter(t => placements[t.id]?.pageIndex === index);
+    const pageSignatures = signatures.filter(s => s.pageIndex === index);
+    const pageTextBoxes = textBoxes.filter(b => b.pageIndex === index && b.text.trim());
+    const itemCount = pageTables.length + pageSignatures.length + pageTextBoxes.length;
+    if (itemCount > 0) {
+      const contents = [
+        pageTables.length > 0 ? plural(pageTables.length, 'table') : '',
+        pageSignatures.length > 0 ? plural(pageSignatures.length, 'signature') : '',
+        pageTextBoxes.length > 0 ? plural(pageTextBoxes.length, 'text box').replace(/boxs$/, 'boxes') : ''
+      ].filter(Boolean).join(' and ').replace(/ and (?=.* and )/, ', ');
+      if (!window.confirm(`Page ${index + 1} has ${contents} on it. Remove the page and ${itemCount === 1 ? 'it' : 'them'}?`)) return;
+    }
+
+    // Its tables leave the list; if that would empty the list, the first one keeps its content,
+    // ready to be placed again (as when the last table is removed)
+    const goneIds = new Set(pageTables.map(t => t.id));
+    let taken = tables.map((item, at) => ({ item, at })).filter(({ item }) => goneIds.has(item.id));
+    let remaining = tables.filter(t => !goneIds.has(t.id));
+    if (remaining.length === 0 && taken.length > 0) {
+      remaining = [taken[0].item];
+      taken = taken.slice(1);
+      setPlaceByClick(false);
+    }
+    if (taken.length > 0) commitTables(remaining);
+    if (!remaining.some(t => t.id === activeTableId)) setActiveTableId(remaining[0].id);
+
+    const removedPlacements = Object.fromEntries(Object.entries(placements).filter(([, p]) => p.pageIndex === index));
+    setPlacements(prev => Object.fromEntries(Object.entries(prev).filter(([, p]) => p.pageIndex !== index)));
+    setSignatures(prev => prev.filter(s => s.pageIndex !== index));
+    setTextBoxes(prev => prev.filter(b => b.pageIndex !== index));
+    shiftPagesFrom(index + 1, -1);
+    setPageSlots(prev => prev.filter(s => !(s.kind === 'blank' && s.id === id)));
+
+    showPageNotice(
+      `Blank page ${index + 1} removed`,
+      offerUndo
+        ? {
+            kind: 'remove',
+            slot: pageSlots[index],
+            index,
+            placements: removedPlacements,
+            signatures: pageSignatures,
+            textBoxes: pageTextBoxes,
+            tables: taken,
+            placeByClick
+          }
+        : null
+    );
+  };
+
+  const undoPageChange = (undo: PageUndo) => {
+    window.clearTimeout(pageNoticeTimerRef.current);
+    setPageNotice(null);
+    if (undo.kind === 'insert') {
+      removeBlankPage(undo.slotId, false);
+      return;
+    }
+    // Put the page back, then everything that was on it
+    const at = Math.min(undo.index, pageSlots.length);
+    setPageSlots(prev => [...prev.slice(0, at), undo.slot, ...prev.slice(at)]);
+    shiftPagesFrom(at, 1);
+    setPlacements(prev => ({
+      ...prev,
+      ...Object.fromEntries(Object.entries(undo.placements).map(([id, p]) => [id, { ...p, pageIndex: at }]))
+    }));
+    setSignatures(prev => [...prev, ...undo.signatures.map(s => ({ ...s, pageIndex: at }))]);
+    setTextBoxes(prev => [...prev, ...undo.textBoxes.map(b => ({ ...b, pageIndex: at }))]);
+    const missing = undo.tables.filter(({ item }) => !tables.some(t => t.id === item.id));
+    if (missing.length > 0) {
+      const next = [...tables];
+      for (const { item, at: listIndex } of missing) next.splice(Math.min(listIndex, next.length), 0, item);
+      commitTables(next);
+    }
+    setPlaceByClick(undo.placeByClick);
+    showPageNotice(`Page ${at + 1} restored`, null);
   };
 
   const undo = useCallback(() => {
@@ -308,6 +475,8 @@ const PdfTablePlacer: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+      // Typing in a text box: Ctrl+Z undoes the typing there, not the table history
+      if (mod && (key === 'z' || key === 'y') && (e.target as HTMLElement | null)?.tagName === 'TEXTAREA') return;
       if (mod && key === 'z') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -359,6 +528,12 @@ const PdfTablePlacer: React.FC = () => {
     setFile(null);
     setFileData(null);
     setSignatures([]);
+    setPageSlots([]);
+    setPageNotice(null);
+    setTextBoxes([]);
+    setEditingTextBoxId(null);
+    setLineEdits([]);
+    setEditingLineEditId(null);
     setActivePageIndex(0);
     resetTables();
     if (fileInputRef.current) {
@@ -377,6 +552,12 @@ const PdfTablePlacer: React.FC = () => {
         setFileData(buffer);
         setStatus('idle');
         setSignatures([]);
+        setPageSlots([]);
+        setPageNotice(null);
+        setTextBoxes([]);
+        setEditingTextBoxId(null);
+        setLineEdits([]);
+        setEditingLineEditId(null);
         setActivePageIndex(0);
         resetTables();
         setIsSidebarOpen(false);
@@ -387,13 +568,41 @@ const PdfTablePlacer: React.FC = () => {
     }
   };
 
-  const handleDownload = async () => {
+  // `flattenEditedPages` is the answer to the flatten question; without it, the checks run and the
+  // question is asked first when lines were replaced
+  const handleDownload = async (flattenEditedPages?: boolean) => {
     if (!fileData) return;
-    if (placedTables.length === 0 && signatures.length === 0) return;
+    if (!hasChanges) return;
+    setFlattenQuestionOpen(false);
+
+    if (flattenEditedPages === undefined) {
+      // Characters the PDF's built-in fonts can't draw come out as "?": say which, and let the user fix them first
+      const allText = [
+        ...placedTables.flatMap(t => [...t.data.headers, ...t.data.rows.flat()]),
+        ...textBoxes.map(b => b.text),
+        ...lineEdits.map(e => e.text)
+      ].join('');
+      const unsupported = unsupportedCharacters(allText);
+      if (
+        unsupported.length > 0 &&
+        !window.confirm(
+          `These characters can't be drawn by the PDF's built-in fonts and will show as "?" in the downloaded file:\n\n` +
+            `${unsupported.slice(0, 20).join('  ')}${unsupported.length > 20 ? '  …' : ''}\n\nDownload anyway?`
+        )
+      ) {
+        return;
+      }
+      if (lineEdits.length > 0) {
+        setFlattenQuestionOpen(true);
+        return;
+      }
+    }
 
     setStatus('processing');
     try {
-      const newPdfBytes = await insertTablesIntoPDF(fileData, placedTables, signatures);
+      const newPdfBytes = await insertTablesIntoPDF(fileData, placedTables, signatures, pageSlots, textBoxes, lineEdits, {
+        flattenEditedPages: !!flattenEditedPages
+      });
       const blob = new Blob([newPdfBytes as any], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -441,6 +650,79 @@ const PdfTablePlacer: React.FC = () => {
 
   const removeSignature = (id: string) => {
       setSignatures(prev => prev.filter(s => s.id !== id));
+  };
+
+  // --- Replaced Lines ---
+
+  // A line of the PDF's own text was clicked: start replacing it, with its own words to edit
+  const startLineEdit = (edit: Omit<LineEdit, 'id'>) => {
+    const id = newLineEditId();
+    setLineEdits(prev => [...prev.filter(e => !(e.sourceIndex === edit.sourceIndex && e.lineKey === edit.lineKey)), { ...edit, id }]);
+    setEditingLineEditId(id);
+  };
+
+  const updateLineEdit = (edit: LineEdit) => {
+    setLineEdits(prev => prev.map(e => (e.id === edit.id ? edit : e)));
+  };
+
+  // Typing ended: Esc puts the earlier text back; a line left as it was is no longer counted as replaced
+  const finishLineEdit = (id: string, revertText?: string) => {
+    setLineEdits(prev =>
+      prev
+        .map(e => (e.id === id && revertText !== undefined ? { ...e, text: revertText } : e))
+        .filter(e => e.id !== id || e.text !== e.original || e.bold !== e.originalBold || e.italic !== e.originalItalic)
+    );
+    setEditingLineEditId(current => (current === id ? null : current));
+  };
+
+  const restoreLine = (id: string) => {
+    setLineEdits(prev => prev.filter(e => e.id !== id));
+    setEditingLineEditId(current => (current === id ? null : current));
+  };
+
+  // The page a replaced line is on, as shown (added blank pages included)
+  const lineEditPage = (edit: LineEdit) => {
+    const index = pageSlots.findIndex(s => s.kind === 'original' && s.sourceIndex === edit.sourceIndex);
+    return index === -1 ? edit.sourceIndex : index;
+  };
+
+  // --- Text Boxes ---
+
+  // Adds an empty text box with its top-left corner at the spot and starts typing in it;
+  // a box that would run off the right edge moves left instead
+  const addTextBox = (spot: { pageIndex: number; x: number; y: number; pageWidth: number }) => {
+    const margin = 18;
+    const width = Math.min(TEXT_BOX_DEFAULT_WIDTH, Math.max(40, spot.pageWidth - 2 * margin));
+    const x = Math.max(0, Math.min(spot.x, spot.pageWidth - margin - width));
+    const box: TextBoxData = { id: newTextBoxId(), pageIndex: spot.pageIndex, x, y: spot.y, width, text: '', style: { fontSize: TEXT_BOX_FONT_SIZE } };
+    setTextBoxes(prev => [...prev, box]);
+    setEditingTextBoxId(box.id);
+  };
+
+  // Adds a text box in the part of the page being viewed that is on screen
+  const addTextBoxOnActivePage = () => {
+    const height = layoutTextBox({ id: '', pageIndex: 0, x: 0, y: 0, width: TEXT_BOX_DEFAULT_WIDTH, text: '', style: {} }).height;
+    const spot = visibleSpotOnPage(activePageIndex, { width: TEXT_BOX_DEFAULT_WIDTH, height });
+    addTextBox({ pageIndex: activePageIndex, x: spot.x, y: spot.y, pageWidth: spot.pageWidth });
+  };
+
+  const updateTextBox = (box: TextBoxData) => {
+    setTextBoxes(prev => prev.map(b => (b.id === box.id ? box : b)));
+  };
+
+  const removeTextBox = (id: string) => {
+    setTextBoxes(prev => prev.filter(b => b.id !== id));
+    setEditingTextBoxId(current => (current === id ? null : current));
+  };
+
+  // Typing ended: Esc puts the earlier text back; a box left empty is removed
+  const finishTextEdit = (id: string, revertText?: string) => {
+    setTextBoxes(prev =>
+      prev
+        .map(b => (b.id === id && revertText !== undefined ? { ...b, text: revertText } : b))
+        .filter(b => b.id !== id || b.text.trim() !== '')
+    );
+    setEditingTextBoxId(current => (current === id ? null : current));
   };
 
   // Place or center the active table on the current page
@@ -496,6 +778,60 @@ const PdfTablePlacer: React.FC = () => {
         />
       )}
 
+      {/* Download question: replaced lines are only covered unless their pages are flattened */}
+      {flattenQuestionOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setFlattenQuestionOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="flatten-question-title"
+            data-flatten-question
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div>
+              <h2 id="flatten-question-title" className="text-sm font-bold text-slate-900">
+                How should the replaced lines be saved?
+              </h2>
+              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                {plural(lineEdits.length, 'line')} on {plural(new Set(lineEdits.map(e => e.sourceIndex)).size, 'page')} {lineEdits.length === 1 ? 'was' : 'were'} replaced.
+              </p>
+            </div>
+            <button
+              onClick={() => handleDownload(true)}
+              className="w-full text-left p-3 rounded-xl border-2 border-indigo-500 bg-indigo-50/60 hover:bg-indigo-50 transition-colors"
+            >
+              <span className="block text-xs font-semibold text-indigo-800">Flatten edited pages (Recommended)</span>
+              <span className="block text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                The old words are truly gone from the file. Those pages become pictures; your new words, tables,
+                text boxes and signatures stay sharp on top. Other text on those pages can no longer be selected or searched.
+              </span>
+            </button>
+            <button
+              onClick={() => handleDownload(false)}
+              className="w-full text-left p-3 rounded-xl border border-slate-200 hover:border-slate-300 hover:bg-slate-50 transition-colors"
+            >
+              <span className="block text-xs font-semibold text-slate-800">Keep as text</span>
+              <span className="block text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                The old words are only covered: they are still in the file and can be copied or extracted.
+                All text on the pages stays selectable.
+              </span>
+            </button>
+            <div className="flex justify-end">
+              <button
+                onClick={() => setFlattenQuestionOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Top Application Header */}
       <header className="bg-white border-b border-slate-200 px-4 sm:px-6 h-16 flex items-center justify-between shrink-0 z-30 shadow-xs relative">
         <div className="flex items-center gap-3 min-w-0">
@@ -525,7 +861,7 @@ const PdfTablePlacer: React.FC = () => {
                 PDF Sign & Table Placer
               </h1>
               <span className="text-xs font-semibold px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-md border border-indigo-200 hidden sm:inline-block">
-                v2.2
+                v2.3
               </span>
             </div>
             <p className="text-xs text-slate-500 hidden md:block truncate">
@@ -558,8 +894,8 @@ const PdfTablePlacer: React.FC = () => {
 
           {/* Primary Action Button: Download PDF */}
           <button
-            onClick={handleDownload}
-            disabled={!fileData || (placedTables.length === 0 && signatures.length === 0) || status === 'processing'}
+            onClick={() => handleDownload()}
+            disabled={!fileData || !hasChanges || status === 'processing'}
             className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed rounded-lg shadow-xs transition-all"
             title="Generate and export updated PDF"
           >
@@ -646,6 +982,23 @@ const PdfTablePlacer: React.FC = () => {
               {signatures.length > 0 && (
                 <span className="px-1.5 py-0.2 bg-emerald-100 text-emerald-800 rounded-full text-[10px] font-mono">
                   {signatures.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={() => setActiveStudioTab('text')}
+              className={`flex-1 py-1.5 text-xs font-semibold rounded-md transition-all flex items-center justify-center gap-1.5 ${
+                activeStudioTab === 'text'
+                  ? 'bg-white text-indigo-700 shadow-2xs border border-slate-200'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Type size={13} />
+              <span>Text</span>
+              {textBoxes.length > 0 && (
+                <span className="px-1.5 py-0.2 bg-sky-100 text-sky-800 rounded-full text-[10px] font-mono">
+                  {textBoxes.length}
                 </span>
               )}
             </button>
@@ -998,7 +1351,135 @@ const PdfTablePlacer: React.FC = () => {
             )}
 
             {/* ============================================================== */}
-            {/* TAB 3: DOCUMENT INFO & PAGES                                   */}
+            {/* TAB 3: TEXT                                                    */}
+            {/* ============================================================== */}
+            {activeStudioTab === 'text' && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
+                    Add Text
+                  </span>
+                  <button
+                    onClick={addTextBoxOnActivePage}
+                    disabled={!fileData}
+                    className="w-full py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl font-semibold text-xs transition-colors flex items-center justify-center gap-2 shadow-xs"
+                  >
+                    <Type size={14} />
+                    <span>Add text on Page {activePageIndex + 1}</span>
+                  </button>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Or click any empty spot on a page while this tab is open.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
+                    Text on this document ({textBoxes.length})
+                  </span>
+
+                  {textBoxes.length === 0 ? (
+                    <div className="p-6 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-center flex flex-col items-center justify-center">
+                      <Type size={24} className="text-slate-300 mb-2" />
+                      <span className="text-slate-600 font-medium text-xs mb-0.5">No Text Added</span>
+                      <p className="text-[11px] text-slate-400">
+                        Click a page to type a note, a name or a date anywhere on it.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {textBoxes.map(box => (
+                        <div
+                          key={box.id}
+                          data-text-box-item={box.id}
+                          className="p-2.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2 shadow-2xs hover:border-slate-300 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-semibold text-slate-800 block text-xs truncate">
+                              {box.text.trim() ? box.text.trim().split('\n')[0] : 'Empty text box'}
+                            </span>
+                            <span className="text-[10px] text-slate-500 font-mono">
+                              Page {box.pageIndex + 1} · {box.style.fontSize ?? TEXT_BOX_FONT_SIZE}pt
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              onClick={() => scrollToPage(box.pageIndex)}
+                              className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded"
+                              title={`Jump to Page ${box.pageIndex + 1}`}
+                            >
+                              <ExternalLink size={13} />
+                            </button>
+                            <button
+                              onClick={() => removeTextBox(box.id)}
+                              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded"
+                              title="Delete this text box"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
+                    Replaced lines ({lineEdits.length})
+                  </span>
+
+                  {lineEdits.length === 0 ? (
+                    <p className="p-3 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-[11px] text-slate-500 leading-relaxed">
+                      While this tab is open, lines of the PDF's own text light up when you point at them. Click one to replace its words.
+                      Scanned pages (pictures of text) have no lines to click.
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {lineEdits.map(edit => (
+                        <div
+                          key={edit.id}
+                          data-line-edit-item={edit.id}
+                          className="p-2.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2 shadow-2xs hover:border-slate-300 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-semibold text-slate-800 block text-xs truncate">
+                              {edit.text.trim() ? edit.text : 'Line erased'}
+                            </span>
+                            <span className="text-[10px] text-slate-500 block truncate">
+                              Page {lineEditPage(edit) + 1} · was <span className="line-through">{edit.original}</span>
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              onClick={() => scrollToPage(lineEditPage(edit))}
+                              className="p-1 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded"
+                              title={`Jump to Page ${lineEditPage(edit) + 1}`}
+                            >
+                              <ExternalLink size={13} />
+                            </button>
+                            <button
+                              onClick={() => restoreLine(edit.id)}
+                              className="p-1 text-slate-400 hover:text-sky-700 hover:bg-sky-50 rounded"
+                              title="Restore original line"
+                            >
+                              <RotateCcw size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-500 leading-relaxed">
+                  💡 <strong className="text-slate-700">Tip:</strong> Click a text box to edit it, drag it to move it, and drag its right edge to change where lines wrap. Press Esc while typing to undo the typing.
+                  A replaced line keeps the old line's place; longer text is made a little smaller to fit.
+                </div>
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* TAB 4: DOCUMENT INFO & PAGES                                   */}
             {/* ============================================================== */}
             {activeStudioTab === 'document' && (
               <div className="space-y-4">
@@ -1085,8 +1566,8 @@ const PdfTablePlacer: React.FC = () => {
                   </div>
 
                   <button
-                    onClick={handleDownload}
-                    disabled={!fileData || (placedTables.length === 0 && signatures.length === 0)}
+                    onClick={() => handleDownload()}
+                    disabled={!fileData || !hasChanges}
                     className="w-full mt-2 py-2 px-3 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 shadow-xs"
                   >
                     <Download size={13} />
@@ -1100,10 +1581,14 @@ const PdfTablePlacer: React.FC = () => {
 
         {/* Main Canvas Viewport Area */}
         <section className="flex-1 bg-slate-100/60 p-4 sm:p-6 flex flex-col h-full overflow-hidden relative z-10">
-          <PDFPreview 
+          <PDFPreview
             fileData={fileData}
+            pageSlots={pageSlots}
+            onDocumentLoaded={handleDocumentLoaded}
+            onInsertBlankPage={insertBlankPage}
+            onRemoveBlankPage={removeBlankPage}
             tables={placedTables}
-            canPlaceActiveTable={!!fileData && !activePlacement && placeByClick}
+            canPlaceActiveTable={!!fileData && !activePlacement && placeByClick && activeStudioTab !== 'text'}
             activeTableId={activeTable.id}
             onPlaceActiveTable={(p) => setTablePlacement(activeTable.id, p)}
             onTablePlacementChange={setTablePlacement}
@@ -1115,12 +1600,47 @@ const PdfTablePlacer: React.FC = () => {
             signatures={signatures}
             onSignatureUpdate={updateSignature}
             onSignatureRemove={removeSignature}
+            textBoxes={textBoxes}
+            textMode={!!fileData && activeStudioTab === 'text'}
+            editingTextBoxId={editingTextBoxId}
+            onAddTextBox={addTextBox}
+            onEditTextBox={setEditingTextBoxId}
+            onFinishTextEdit={finishTextEdit}
+            onTextBoxChange={updateTextBox}
+            onTextBoxRemove={removeTextBox}
+            lineEdits={lineEdits}
+            editingLineEditId={editingLineEditId}
+            onStartLineEdit={startLineEdit}
+            onEditLineEdit={setEditingLineEditId}
+            onFinishLineEdit={finishLineEdit}
+            onLineEditChange={updateLineEdit}
+            onRestoreLine={restoreLine}
             onActivePageChange={setActivePageIndex}
             activePageIndex={activePageIndex}
             scale={scale}
             onScaleChange={setScale}
             onUploadClick={() => fileInputRef.current?.click()}
           />
+
+          {/* Blank page added / removed, with Undo */}
+          {pageNotice && (
+            <div
+              role="status"
+              data-page-notice
+              className="absolute bottom-10 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 bg-slate-900/95 text-white text-xs font-medium px-4 py-2 rounded-xl shadow-xl"
+            >
+              <span>{pageNotice.text}</span>
+              {pageNotice.undo && (
+                <button
+                  type="button"
+                  onClick={() => undoPageChange(pageNotice.undo!)}
+                  className="font-semibold text-indigo-300 hover:text-white hover:underline underline-offset-2"
+                >
+                  Undo
+                </button>
+              )}
+            </div>
+          )}
         </section>
 
       </main>

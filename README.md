@@ -1,9 +1,9 @@
-# LTP-ToolKitz (ian's Toolkit v2.2)
+# LTP-ToolKitz (ian's Toolkit v2.3)
 
 > **High-Performance Productivity Suite for PDF, JSON & Other Utilities**  
 > 100% Client-Side · Privacy-First · Zero Server Uploads · Fast & Offline-Ready
 
-[![Version](https://img.shields.io/badge/version-2.2.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-2.3.0-blue.svg)](package.json)
 [![React](https://img.shields.io/badge/React-18.2-61dafb.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178c6.svg)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-5.0-646cff.svg)](https://vitejs.dev/)

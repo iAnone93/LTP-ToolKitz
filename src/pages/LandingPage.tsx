@@ -261,7 +261,7 @@ const LandingPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-bold text-slate-900 tracking-tight">ian's Toolkit</h1>
                 <span className="text-xs font-semibold px-2 py-0.5 bg-slate-100 text-slate-700 rounded-md border border-slate-200">
-                  v2.2
+                  v2.3
                 </span>
               </div>
               <p className="text-xs text-slate-500 hidden sm:block">Productivity suite for PDF, JSON & other utilities</p>
@@ -494,7 +494,7 @@ const LandingPage: React.FC = () => {
             <span>·</span>
             <span>ian's Toolkit</span>
             <span>·</span>
-            <span>v2.2</span>
+            <span>v2.3</span>
           </div>
           <div>
             Fast, secure, client-side tools — no files or data uploaded to external servers.
