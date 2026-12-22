@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { 
   FileText, 
@@ -15,8 +15,12 @@ import {
   X,
   Binary,
   Flame,
-  ShieldAlert
+  ShieldAlert,
+  Shrink,
+  Sparkles
 } from 'lucide-react';
+import WhatsNewDialog from '../components/WhatsNew/WhatsNewDialog';
+import { shouldShowWhatsNew, markWhatsNewSeen } from '../components/WhatsNew/releaseNotes';
 
 type ToolCategory = 'all' | 'pdf' | 'json' | 'utilities';
 
@@ -77,6 +81,22 @@ const tools: ToolItem[] = [
     accentColor: 'text-purple-600',
     available: true,
     features: ['Quick first/last sorting', 'Live PDF preview modal', 'Lossless page stitching', 'Drag-to-reorder']
+  },
+  {
+    id: 'pdf-compress',
+    name: 'PDF Compression',
+    category: 'pdf',
+    categoryLabel: 'PDF Suite',
+    badge: 'New in v2.4',
+    description: 'Make PDF files smaller right in your browser by shrinking the pictures. Nothing is uploaded, and text, links and form fields are kept.',
+    icon: <Shrink className="w-7 h-7 text-teal-600" />,
+    path: '/pdf-compress',
+    cardBg: 'bg-white',
+    borderColor: 'border-slate-200',
+    hoverBorder: 'hover:border-teal-400 hover:shadow-teal-50/50',
+    accentColor: 'text-teal-600',
+    available: true,
+    features: ['Runs fully in your browser', 'Light / Balanced / Strong presets', 'Links & form fields kept', 'Before/after size report']
   },
   {
     id: 'pdf-redactor',
@@ -226,6 +246,12 @@ const tools: ToolItem[] = [
 const LandingPage: React.FC = () => {
   const [activeCategory, setActiveCategory] = useState<ToolCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  // Opens by itself on the first visit after a new version; the header button reopens it
+  const [showWhatsNew, setShowWhatsNew] = useState(shouldShowWhatsNew);
+  const closeWhatsNew = useCallback(() => {
+    markWhatsNewSeen();
+    setShowWhatsNew(false);
+  }, []);
 
   const filteredTools = useMemo(() => {
     return tools.filter((tool) => {
@@ -261,8 +287,17 @@ const LandingPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <h1 className="text-lg font-bold text-slate-900 tracking-tight">ian's Toolkit</h1>
                 <span className="text-xs font-semibold px-2 py-0.5 bg-slate-100 text-slate-700 rounded-md border border-slate-200">
-                  v2.3
+                  v2.4
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setShowWhatsNew(true)}
+                  data-testid="whats-new-button"
+                  className="flex items-center gap-1 text-xs font-semibold px-2 py-0.5 text-indigo-600 hover:text-indigo-800 hover:bg-indigo-50 rounded-md transition-colors"
+                >
+                  <Sparkles size={12} />
+                  What's new
+                </button>
               </div>
               <p className="text-xs text-slate-500 hidden sm:block">Productivity suite for PDF, JSON & other utilities</p>
             </div>
@@ -494,13 +529,15 @@ const LandingPage: React.FC = () => {
             <span>·</span>
             <span>ian's Toolkit</span>
             <span>·</span>
-            <span>v2.3</span>
+            <span>v2.4</span>
           </div>
           <div>
             Fast, secure, client-side tools — no files or data uploaded to external servers.
           </div>
         </div>
       </footer>
+
+      {showWhatsNew && <WhatsNewDialog onClose={closeWhatsNew} />}
     </div>
   );
 };

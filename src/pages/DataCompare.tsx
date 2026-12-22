@@ -283,6 +283,9 @@ Generated via LTP-ToolKitz Data Compare.
                 <GitCompare size={20} className="text-indigo-600" />
                 <span>Data Compare</span>
               </h1>
+              <span className="text-xs font-semibold px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-md border border-indigo-200 hidden sm:inline-block">
+                v2.4
+              </span>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-100 text-indigo-800 border border-indigo-200">
                 Multi-Format Diff
               </span>

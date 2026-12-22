@@ -518,6 +518,9 @@ const RegexLiveTester: React.FC = () => {
                 <Flame size={19} className="text-amber-500 fill-amber-500" />
                 <span>Regex Live Tester & Builder</span>
               </h1>
+              <span className="text-xs font-semibold px-2 py-0.5 bg-amber-50 text-amber-700 rounded-md border border-amber-200 hidden sm:inline-block">
+                v2.4
+              </span>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-200">
                 Visual Studio
               </span>

@@ -2,12 +2,20 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+// Development listens on this computer only. Set HOST=0.0.0.0 to open it to the network
+// (e.g. testing from a phone on the same Wi-Fi).
+const devHost = process.env.HOST || '127.0.0.1';
+const openToNetwork = devHost === '0.0.0.0' || devHost === '::';
+
 export default defineConfig({
   server: {
     port: 3000,
-    host: '0.0.0.0',
-    allowedHosts: true,
-    hmr: process.env.DISABLE_HMR !== 'true',
+    host: devHost,
+    // Any host name is accepted only when opened to the network on purpose; otherwise Vite's
+    // default (localhost and IP addresses) turns away DNS-rebinding requests.
+    allowedHosts: openToNetwork ? true : undefined,
+    // The live-reload channel (port 24678) follows the same rule.
+    hmr: process.env.DISABLE_HMR === 'true' ? false : openToNetwork ? true : { host: devHost },
   },
   plugins: [
     react(),

@@ -861,7 +861,7 @@ const PdfTablePlacer: React.FC = () => {
                 PDF Sign & Table Placer
               </h1>
               <span className="text-xs font-semibold px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-md border border-indigo-200 hidden sm:inline-block">
-                v2.3
+                v2.4
               </span>
             </div>
             <p className="text-xs text-slate-500 hidden md:block truncate">

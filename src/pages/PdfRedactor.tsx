@@ -1399,6 +1399,9 @@ const PdfRedactor: React.FC = () => {
                 <ShieldAlert size={20} className="text-rose-600" />
                 <span>PDF Sensitive Data Redactor</span>
               </h1>
+              <span className="text-xs font-semibold px-2 py-0.5 bg-rose-50 text-rose-700 rounded-md border border-rose-200 hidden sm:inline-block">
+                v2.4
+              </span>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-200">
                 PII Sanitizer
               </span>

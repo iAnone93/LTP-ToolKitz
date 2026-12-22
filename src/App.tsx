@@ -9,6 +9,7 @@ const JsonSchemaBuilder = lazy(() => import('./pages/JsonSchemaBuilder'));
 const DocumentConverter = lazy(() => import('./pages/DocumentConverter'));
 const JsonCompare = lazy(() => import('./pages/JsonCompare'));
 const PdfMerge = lazy(() => import('./pages/PdfMerge'));
+const PdfCompress = lazy(() => import('./pages/PdfCompress'));
 const Base64Converter = lazy(() => import('./pages/Base64Converter'));
 const RegexLiveTester = lazy(() => import('./pages/RegexLiveTester'));
 const PdfRedactor = lazy(() => import('./pages/PdfRedactor'));
@@ -30,6 +31,7 @@ const App: React.FC = () => {
           <Route path="/" element={<LandingPage />} />
           <Route path="/pdf-table-placer" element={<PdfTablePlacer />} />
           <Route path="/pdf-merge" element={<PdfMerge />} />
+          <Route path="/pdf-compress" element={<PdfCompress />} />
           <Route path="/json-formatter" element={<JsonFormatter />} />
           <Route path="/json-schema-builder" element={<JsonSchemaBuilder />} />
           <Route path="/document-converter" element={<DocumentConverter />} />

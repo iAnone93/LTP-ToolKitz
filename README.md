@@ -1,9 +1,9 @@
-# LTP-ToolKitz (ian's Toolkit v2.3)
+# LTP-ToolKitz (ian's Toolkit v2.4)
 
 > **High-Performance Productivity Suite for PDF, JSON & Other Utilities**  
 > 100% Client-Side · Privacy-First · Zero Server Uploads · Fast & Offline-Ready
 
-[![Version](https://img.shields.io/badge/version-2.3.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-2.4.0-blue.svg)](package.json)
 [![React](https://img.shields.io/badge/React-18.2-61dafb.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178c6.svg)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-5.0-646cff.svg)](https://vitejs.dev/)
@@ -32,6 +32,14 @@
   - Visual page thumbnail previews with drag-and-drop reordering.
   - Custom page ranges, individual page rotation (90°/180°/270°), and selective extraction.
   - Combine multiple documents into a single consolidated PDF in seconds.
+
+- **PDF Compression (`/pdf-compress`)** *(New in v2.4)*
+  - Shrinks PDFs entirely in the browser (in a Web Worker); nothing is uploaded.
+  - Pictures are scaled down to a target DPI at the size they are actually drawn on the page, read from the page content.
+  - **Light / Balanced / Strong** presets, plus Advanced sliders for DPI (72–300) and JPEG quality (40–95%).
+  - JPEG pictures are re-saved as JPEG; PNG-style (lossless) pictures stay lossless on Light/Balanced and become JPEG on Strong. Transparency masks are scaled with their picture.
+  - Lossless clean-up: unused objects removed, uncompressed streams packed, compressed object streams.
+  - Text, links (including links on pictures), form fields, bookmarks and metadata are kept. Never makes a file bigger; password-protected PDFs are refused and signed PDFs get a warning.
 
 - **PDF Sensitive Data Redactor (`/pdf-redactor`)** *(New in v2.1)*
   - **Automated PII & Network Sanitization**: Built-in detection rules for Email Addresses, Phone Numbers, Credit Cards/Bank Accounts, Identity/SSN/NIK, Currency & Balances, **IPv4 Addresses & Ports** (e.g., `10.0.0.1:1315`), and **URLs & Server Endpoints**.

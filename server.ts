@@ -9,6 +9,9 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const PORT = 3000;
+  // Development listens on this computer only. Set HOST=0.0.0.0 to open it to the network
+  // (e.g. testing from a phone on the same Wi-Fi); production keeps listening on every interface.
+  const HOST = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 
   // In-flight deduplication map so if multiple concurrent users/tabs fetch the same external image URL
   // simultaneously, only 1 upstream network request is made and shared across all waiting callers.
@@ -141,8 +144,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`Server running on http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`);
   });
 }
 
