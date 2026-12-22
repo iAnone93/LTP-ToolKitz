@@ -41,7 +41,7 @@
   - Lossless clean-up: unused objects removed, uncompressed streams packed, compressed object streams.
   - Text, links (including links on pictures), form fields, bookmarks and metadata are kept. Never makes a file bigger; password-protected PDFs are refused and signed PDFs get a warning.
 
-- **PDF Sensitive Data Redactor (`/pdf-redactor`)** *(New in v2.1)*
+- **PDF Sensitive Data Redactor (`/pdf-redactor`)**
   - **Automated PII & Network Sanitization**: Built-in detection rules for Email Addresses, Phone Numbers, Credit Cards/Bank Accounts, Identity/SSN/NIK, Currency & Balances, **IPv4 Addresses & Ports** (e.g., `10.0.0.1:1315`), and **URLs & Server Endpoints**.
   - **Automated In-Image OCR Redaction & Full-Resolution Image Sanitization**:
     - **Native Full-Resolution Uncropped Image Extraction**: Automatically extracts the original full-resolution uncropped image from linked external attachment URLs (via `/api/proxy-image`), raw PDF `/XObject` & `/Pattern` (`TilingPattern`) streams (`DCTDecode` JPEG and `FlateDecode` RGB/RGBA with PNG predictor unfiltering), or unclipped high-DPI sub-viewports so portrait/landscape screenshots are never cropped into small squares.
@@ -84,13 +84,13 @@
 ---
 
 ### 🛠️ Other Utilities
-- **Data Compare & Multi-Diff (`/data-compare`)** *(New in v2.1)*
+- **Data Compare & Multi-Diff (`/data-compare`)**
   - **Code & Automation Scripts**: Side-by-side and unified diffing with syntax support for **Groovy (Katalon Studio test scripts & custom keywords)**, **SQL (DDL schemas & migrations)**, **JavaScript/TypeScript**, **Python**, **Java**, **JSON**, **XML/HTML**, and **Bash**.
   - **Excel & CSV Spreadsheets**: Cell-level and row-level visual comparison (`.xlsx`, `.xls`, `.csv`) with optional primary-key matching and change counters (Added, Removed, Modified, Unchanged rows).
   - **PDF Document Revisions**: Extracts and compares text across multi-page PDF document revisions (`pdfjs-dist`).
   - **Text & Paragraphs**: Prose, requirements, and release note comparison with ignore-whitespace, ignore-case, word-wrap toggles, pre-loaded sample placeholders, and one-click **Copy Summary Report** for PRs or QA test evidence.
 
-- **Regex Live Tester & Builder (`/regex-live-tester`)** *(New in v2.1)*
+- **Regex Live Tester & Builder (`/regex-live-tester`)**
   - **Real-Time Live Tester**: Instant regular expression evaluation with yellow inline match highlighting, group capture inspection, and ReDoS loop protection.
   - **Interactive Multi-Tier Pattern Builder**: Paste any log line, URL, or string to inspect stacked visual pattern tiers under each character (ISO timestamps, dates, IPv4 + Port, Web URLs, numbers, words, symbols) and click to synthesize regex rules automatically.
   - **Substitution & Multi-Language Code Generator**: Live search-and-replace preview (`$&`, `$1`) and ready-to-copy regex snippets for **Katalon / Groovy**, **JavaScript / TypeScript**, **Python**, **Java**, **Go**, **C#**, and **PHP**.

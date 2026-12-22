@@ -71,7 +71,6 @@ const tools: ToolItem[] = [
     name: 'PDF Merge & Reorder',
     category: 'pdf',
     categoryLabel: 'PDF Suite',
-    badge: 'New in v2.1',
     description: 'Combine multiple PDF files into a single unified document with intuitive drag-and-drop reordering.',
     icon: <Layers className="w-7 h-7 text-purple-600" />,
     path: '/pdf-merge',
@@ -168,7 +167,6 @@ const tools: ToolItem[] = [
     name: 'Data Compare & Multi-Diff',
     category: 'utilities',
     categoryLabel: 'Other Utilities',
-    badge: 'New in v2.1',
     description: 'Compare code (Groovy for Katalon, SQL, Python, Java, JS), text paragraphs, spreadsheets (Excel/CSV), and PDF revisions side-by-side.',
     icon: <GitCompare className="w-7 h-7 text-indigo-600" />,
     path: '/data-compare',
@@ -184,7 +182,6 @@ const tools: ToolItem[] = [
     name: 'Regex Live Tester & Builder',
     category: 'utilities',
     categoryLabel: 'Other Utilities',
-    badge: 'Experimental',
     description: 'Test regular expressions in real-time with visual group highlights, search-and-replace, and an interactive click-to-match pattern synthesizer.',
     icon: <Flame className="w-7 h-7 text-amber-500" />,
     path: '/regex-live-tester',
@@ -239,7 +236,7 @@ const tools: ToolItem[] = [
     hoverBorder: '',
     accentColor: 'text-slate-500',
     available: false,
-    features: ['CSV to JSON Transformer', 'Regex live tester', 'UUID & Hash generator']
+    features: ['CSV to JSON Transformer', 'UUID & Hash generator']
   }
 ];
 
