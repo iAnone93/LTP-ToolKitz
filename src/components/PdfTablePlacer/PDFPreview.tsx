@@ -200,6 +200,9 @@ const PDFPreview: React.FC<PDFPreviewProps> = ({
   }, [textMode, pdfDoc, nearPages, pageSlots]);
 
   useEffect(() => {
+    // A newer file replaces this one before it finished loading (e.g. two quick drops):
+    // then this load's results are dropped, so a slow older file can never win
+    let superseded = false;
     const loadPdf = async () => {
       if (!fileData) {
         setPdfDoc(null);
@@ -217,17 +220,19 @@ const PDFPreview: React.FC<PDFPreviewProps> = ({
             return { width: vp.width, height: vp.height };
           })
         );
+        if (superseded) return;
         setPageSizes(sizes);
         setNearPages(new Set(['page-0', 'page-1', 'page-2']));
         setPdfDoc(doc);
         onDocumentLoaded(doc.numPages);
       } catch (err) {
-        console.error("Error loading PDF", err);
+        if (!superseded) console.error("Error loading PDF", err);
       } finally {
-        setRendering(false);
+        if (!superseded) setRendering(false);
       }
     };
     loadPdf();
+    return () => { superseded = true; };
   }, [fileData]);
 
   // Keep track of which pages are on or near the screen (within NEAR_PAGES page-heights)
@@ -499,7 +504,7 @@ const PDFPreview: React.FC<PDFPreviewProps> = ({
             </div>
             <h3 className="text-base font-bold text-slate-900 mb-1">No PDF Document Loaded</h3>
             <p className="text-xs text-slate-500 leading-relaxed mb-5">
-              Upload a PDF document to preview pages directly on the canvas and place customizable tables, approval grids, and signatures.
+              Upload a PDF document (or drag one onto this page) to preview pages directly on the canvas and place customizable tables, approval grids, and signatures.
             </p>
             {onUploadClick && (
               <button

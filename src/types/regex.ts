@@ -2,8 +2,11 @@ export interface RegexMatchGroup {
   groupIndex: number;
   groupName?: string;
   match: string;
+  /** Position in the text; -1 when unknown (group not matched, or browser without the `d` flag). */
   start: number;
   end: number;
+  /** False when the group took no part in this match (e.g. the unused side of a|b). */
+  matched?: boolean;
 }
 
 export interface RegexMatchItem {

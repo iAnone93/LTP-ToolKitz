@@ -17,17 +17,33 @@ import {
   HelpCircle,
   RotateCcw,
   Info,
-  ShieldAlert
+  ShieldAlert,
+  Loader2,
+  Timer
 } from 'lucide-react';
 import { 
   POPULAR_REGEX_PRESETS, 
   CODE_SNIPPET_TEMPLATES, 
   REGEX_CHEATSHEET_CATEGORIES 
 } from '../utils/regexPresets';
-import { generateMultiTierSuggestions, escapeRegex } from '../utils/regexGenerator';
+import { generateMultiTierSuggestions, escapeRegex, toRegexLiteral } from '../utils/regexGenerator';
 import { RegexMatchItem, TokenSuggestion } from '../types/regex';
+import { MAX_MATCHES, REGEX_TIME_LIMIT_MS } from '../utils/regexMatch';
+import type { RegexJob } from '../utils/regexMatch';
+import { useRegexJob } from '../utils/useRegexJob';
 
 type ActiveTab = 'tester' | 'builder' | 'replace' | 'code' | 'cheatsheet';
+
+// Feedback after a copy button is pressed (the browser can refuse clipboard access)
+type CopyState = 'copied' | 'failed' | null;
+
+// Flag toggles from a preset's flag string, e.g. 'gi' → { g: true, i: true, m: false, s: false }
+const flagsFromString = (flagString: string) => ({
+  g: flagString.includes('g'),
+  i: flagString.includes('i'),
+  m: flagString.includes('m'),
+  s: flagString.includes('s'),
+});
 
 const SAMPLE_STARTERS = [
   { label: '📧 Email Addresses', presetId: 'email' },
@@ -162,12 +178,12 @@ const detectStringType = (text: string) => {
     };
   }
 
-  // Pure Number or Decimal
-  if (/^[-+]?\d*\.?\d+(?:[eE][-+]?\\d+)?$/.test(trimmed)) {
+  // Pure Number or Decimal (also scientific notation such as 6.022e23)
+  if (/^[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?$/.test(trimmed)) {
     return {
       name: 'Number / Decimal',
-      pattern: '[-+]?\\d*\\.?\\d+',
-      description: 'Matches numeric integers, decimals, or floats'
+      pattern: '[-+]?\\d*\\.?\\d+(?:[eE][-+]?\\d+)?',
+      description: 'Matches numeric integers, decimals, floats or scientific notation'
     };
   }
 
@@ -214,9 +230,11 @@ const RegexLiveTester: React.FC = () => {
   // Builder output mode: 'selectedOnly' (default) vs 'fullLine'
   const [builderScope, setBuilderScope] = useState<'selectedOnly' | 'fullLine'>('selectedOnly');
 
-  // UI feedback states
-  const [copiedCode, setCopiedCode] = useState(false);
-  const [copiedRegex, setCopiedRegex] = useState(false);
+  // UI feedback states (one per copy button, so one button never flips another)
+  const [copiedCode, setCopiedCode] = useState<CopyState>(null);
+  const [copiedRegex, setCopiedRegex] = useState<CopyState>(null);
+  const [copiedBuilder, setCopiedBuilder] = useState<CopyState>(null);
+  const [copiedResult, setCopiedResult] = useState<CopyState>(null);
 
   // Sync scroll between textarea and highlight overlay
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -229,91 +247,36 @@ const RegexLiveTester: React.FC = () => {
     }
   };
 
-  // Compile RegExp with safety guard
-  const { compiledRegex, regexError, matches } = useMemo(() => {
-    const flagString = Object.entries(flags)
-      .filter(([_, enabled]) => enabled)
-      .map(([f]) => f)
-      .join('');
+  const flagString = Object.entries(flags)
+    .filter(([_, enabled]) => enabled)
+    .map(([f]) => f)
+    .join('');
 
-    if (!pattern) {
-      return { compiledRegex: null, regexError: null, matches: [] };
-    }
-
+  // Check the pattern here: compiling is always quick (running it on the text may not be)
+  const regexError = useMemo(() => {
+    if (!pattern) return null;
     try {
-      const reg = new RegExp(pattern, flagString);
-      const allMatches: RegexMatchItem[] = [];
-
-      if (flags.g) {
-        let match: RegExpExecArray | null;
-        let iterationCount = 0;
-        const maxIterations = 5000; // Safeguard against ReDoS catastrophic loops
-
-        while ((match = reg.exec(testString)) !== null && iterationCount < maxIterations) {
-          iterationCount++;
-          const matchIndex = match.index;
-          const fullMatch = match[0];
-          const groups = match.slice(1).map((grp, i) => ({
-            groupIndex: i + 1,
-            match: grp || '',
-            start: matchIndex,
-            end: matchIndex + (grp ? grp.length : 0)
-          }));
-
-          allMatches.push({
-            matchIndex: allMatches.length,
-            fullMatch,
-            start: matchIndex,
-            end: matchIndex + fullMatch.length,
-            groups
-          });
-
-          // Prevent infinite zero-width match loop (e.g. `^`, `\b`)
-          if (match[0].length === 0) {
-            reg.lastIndex++;
-          }
-        }
-      } else {
-        const match = reg.exec(testString);
-        if (match) {
-          allMatches.push({
-            matchIndex: 0,
-            fullMatch: match[0],
-            start: match.index,
-            end: match.index + match[0].length,
-            groups: match.slice(1).map((grp, i) => ({
-              groupIndex: i + 1,
-              match: grp || '',
-              start: match.index,
-              end: match.index + (grp ? grp.length : 0)
-            }))
-          });
-        }
-      }
-
-      return {
-        compiledRegex: reg,
-        regexError: null,
-        matches: allMatches
-      };
+      new RegExp(pattern, flagString);
+      return null;
     } catch (err: any) {
-      return {
-        compiledRegex: null,
-        regexError: err.message || 'Invalid regular expression syntax',
-        matches: []
-      };
+      return err.message || 'Invalid regular expression syntax';
     }
-  }, [pattern, flags, testString]);
+  }, [pattern, flagString]);
 
-  // Compute live substitution preview
-  const substitutionResult = useMemo(() => {
-    if (!compiledRegex || regexError) return testString;
-    try {
-      return testString.replace(compiledRegex, replacementPattern);
-    } catch (e: any) {
-      return `Replacement Error: ${e.message}`;
-    }
-  }, [testString, compiledRegex, regexError, replacementPattern]);
+  // Run the pattern on the test text (matches + substitution) in a background worker with a
+  // time limit, so a slow pattern (catastrophic backtracking) cannot freeze the page
+  const regexJob = useMemo<RegexJob | null>(
+    () => (pattern && !regexError ? { pattern, flags: flagString, text: testString, replacement: replacementPattern } : null),
+    [pattern, regexError, flagString, testString, replacementPattern]
+  );
+  const regexRun = useRegexJob(regexJob);
+  const matches: RegexMatchItem[] = regexRun.result?.matches ?? [];
+  const matchesTruncated = regexRun.result?.truncated ?? false;
+  const regexTimedOut = regexRun.status === 'timeout';
+  // "Matching…": the job is slow, or the very first result has not arrived yet
+  const regexMatching = regexRun.status === 'running' && (regexRun.slow || !regexRun.result);
+  const matchCountLabel = matchesTruncated ? `${MAX_MATCHES.toLocaleString('en-US')}+` : String(matches.length);
+  const substitutionResult = regexRun.result?.substitution ?? testString;
 
   // All multi-tiered suggestion spans for builderSample
   const allSuggestions = useMemo(() => {
@@ -427,19 +390,32 @@ const RegexLiveTester: React.FC = () => {
     setFlags(prev => ({ ...prev, [flagKey]: !prev[flagKey] }));
   };
 
-  // Copy code helper
-  const handleCopyCode = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2000);
+  // Copy helper: only says "Copied!" when the browser really accepted the text
+  const copyText = async (text: string, setState: (state: CopyState) => void) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setState('copied');
+    } catch {
+      setState('failed');
+    }
+    setTimeout(() => setState(null), 2000);
   };
 
-  // Copy regex helper
+  // Copy code helper
+  const handleCopyCode = (text: string) => copyText(text, setCopiedCode);
+
+  // Apply a preset or quick starter: its pattern, sample text and its own flags
+  const applyPreset = (preset: { pattern: string; sample: string; flags: string }) => {
+    setPattern(preset.pattern);
+    setTestString(preset.sample);
+    setFlags(flagsFromString(preset.flags));
+    setActiveTab('tester');
+  };
+
+  // Copy regex helper ("/" in the pattern is escaped so the copied /.../flags is valid code)
   const handleCopyRegex = () => {
-    const fullExp = `/${pattern}/${Object.entries(flags).filter(([_, e]) => e).map(([f]) => f).join('')}`;
-    navigator.clipboard.writeText(fullExp);
-    setCopiedRegex(true);
-    setTimeout(() => setCopiedRegex(false), 2000);
+    const fullExp = toRegexLiteral(pattern, Object.entries(flags).filter(([_, e]) => e).map(([f]) => f).join(''));
+    copyText(fullExp, setCopiedRegex);
   };
 
   // Smart detect suggestion for the active test string
@@ -457,19 +433,88 @@ const RegexLiveTester: React.FC = () => {
     }
   };
 
+  // The results list (up to 5,000 rows) is rebuilt only when the results change, not on every
+  // render: typing and job start/stop then stay quick even with a long list
+  const matchRows = useMemo(() => (regexRun.result?.matches ?? []).map((m) => (
+    <div key={m.matchIndex} className="p-3 hover:bg-slate-50/70 transition-colors" data-testid="regex-match-row">
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px] font-bold shrink-0">
+          #{m.matchIndex + 1}
+        </span>
+        <span className="font-mono text-xs font-semibold text-slate-900 bg-slate-100 px-2 py-1 rounded border border-slate-200 break-all select-all">
+          {m.fullMatch}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-3 shrink-0 text-slate-400 text-[11px] font-mono">
+        <span>Position: {m.start} → {m.end}</span>
+        <span>({m.fullMatch.length} chars)</span>
+        {m.groups.length > 0 && (
+          <span className="bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded text-[10px] font-bold">
+            {m.groups.length} {m.groups.length === 1 ? 'group' : 'groups'}
+          </span>
+        )}
+      </div>
+    </div>
+
+      {/* Capture groups: number, name, value and position (or "not matched") */}
+      {m.groups.length > 0 && (
+        <div className="mt-2 ml-1 pl-3 border-l-2 border-indigo-100 space-y-1">
+          {m.groups.map((g) => (
+            <div
+              key={g.groupIndex}
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2 text-[11px]"
+              data-testid="regex-group-row"
+              data-group={g.groupIndex}
+              data-matched={g.matched === false ? 'false' : 'true'}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono font-bold shrink-0">
+                  Group {g.groupIndex}
+                </span>
+                {g.groupName && (
+                  <span className="font-mono text-indigo-600 shrink-0" title="Group name">&lt;{g.groupName}&gt;</span>
+                )}
+                {g.matched === false ? (
+                  <span className="italic text-slate-400">not matched</span>
+                ) : g.match === '' ? (
+                  <span className="italic text-slate-400">(empty)</span>
+                ) : (
+                  <span className="font-mono font-semibold text-slate-800 bg-white px-1.5 py-0.5 rounded border border-slate-200 break-all select-all">
+                    {g.match}
+                  </span>
+                )}
+              </div>
+              {g.matched !== false && g.start >= 0 && (
+                <span className="shrink-0 text-slate-400 font-mono">
+                  Position: {g.start} → {g.end}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )), [regexRun.result]);
+
   // Render Highlighted HTML overlay behind textarea
+  const highlightResult = regexRun.result;
+  const highlightStale = !!highlightResult && highlightResult.text !== testString && regexRun.slow;
   const renderedHighlightOverlay = useMemo(() => {
-    if (!pattern || regexError || matches.length === 0) {
+    // Positions belong to the text they were found in; while a slow job runs on newer text, show none
+    if (!pattern || regexError || !highlightResult || highlightResult.matches.length === 0 || highlightStale) {
       return testString;
     }
+    const highlightText = highlightResult.text;
 
     const segments: React.ReactNode[] = [];
     let lastIndex = 0;
 
-    matches.forEach((m, idx) => {
+    highlightResult.matches.forEach((m, idx) => {
       // Unmatched leading slice
       if (m.start > lastIndex) {
-        segments.push(testString.substring(lastIndex, m.start));
+        segments.push(highlightText.substring(lastIndex, m.start));
       }
 
       // Matched slice: purely transparent text with background highlight so no double-vision ghosting occurs
@@ -486,17 +531,17 @@ const RegexLiveTester: React.FC = () => {
     });
 
     // Unmatched trailing slice
-    if (lastIndex < testString.length) {
-      segments.push(testString.substring(lastIndex));
+    if (lastIndex < highlightText.length) {
+      segments.push(highlightText.substring(lastIndex));
     }
 
     // Trailing newline render fix for textarea sync
-    if (testString.endsWith('\n')) {
+    if (highlightText.endsWith('\n')) {
       segments.push('\n ');
     }
 
     return segments;
-  }, [testString, matches, pattern, regexError]);
+  }, [testString, highlightResult, highlightStale, pattern, regexError]);
 
   return (
     <div className="h-screen bg-slate-50 flex flex-col text-slate-800 overflow-hidden">
@@ -538,8 +583,8 @@ const RegexLiveTester: React.FC = () => {
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-all"
             title="Copy compiled RegExp"
           >
-            {copiedRegex ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
-            <span>{copiedRegex ? 'Copied!' : 'Copy Regex'}</span>
+            {copiedRegex === 'copied' ? <Check size={14} className="text-emerald-600" /> : copiedRegex === 'failed' ? <AlertTriangle size={14} className="text-rose-500" /> : <Copy size={14} />}
+            <span>{copiedRegex === 'copied' ? 'Copied!' : copiedRegex === 'failed' ? 'Copy failed' : 'Copy Regex'}</span>
           </button>
         </div>
       </header>
@@ -625,16 +670,33 @@ const RegexLiveTester: React.FC = () => {
               </div>
 
               {/* Status pill & Match counter */}
-              <div className="flex items-center gap-2 self-start md:self-auto shrink-0 text-xs">
+              <div
+                className="flex items-center gap-2 self-start md:self-auto shrink-0 text-xs"
+                data-testid="regex-status"
+                data-status={regexError ? 'invalid' : regexTimedOut ? 'timeout' : regexMatching ? 'matching' : regexRun.status}
+              >
                 {regexError ? (
                   <div className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-lg font-medium">
                     <AlertTriangle size={14} className="text-rose-500 shrink-0" />
                     <span className="truncate max-w-[180px]" title={regexError}>Invalid regex</span>
                   </div>
+                ) : regexTimedOut ? (
+                  <div
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 text-amber-800 border border-amber-300 rounded-lg font-medium"
+                    title={`Stopped after ${REGEX_TIME_LIMIT_MS / 1000} s: this pattern is too slow on this text`}
+                  >
+                    <Timer size={14} className="text-amber-600 shrink-0" />
+                    <span>Too slow – stopped</span>
+                  </div>
+                ) : regexMatching ? (
+                  <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-50 text-slate-600 border border-slate-200 rounded-lg font-mono">
+                    <Loader2 size={13} className="text-slate-500 animate-spin" />
+                    <span>Matching…</span>
+                  </div>
                 ) : (
                   <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg font-mono">
                     <CheckCircle2 size={13} className="text-emerald-600" />
-                    <span><strong>{matches.length}</strong> {matches.length === 1 ? 'match' : 'matches'}</span>
+                    <span><strong>{matchCountLabel}</strong> {matches.length === 1 && !matchesTruncated ? 'match' : 'matches'}</span>
                   </div>
                 )}
               </div>
@@ -649,11 +711,7 @@ const RegexLiveTester: React.FC = () => {
                 return (
                   <button
                     key={starter.presetId}
-                    onClick={() => {
-                      setPattern(preset.pattern);
-                      setTestString(preset.sample);
-                      setActiveTab('tester');
-                    }}
+                    onClick={() => applyPreset(preset)}
                     className="px-2.5 py-1 bg-slate-100 hover:bg-amber-50 hover:text-amber-900 hover:border-amber-300 border border-slate-200 rounded-lg text-slate-600 text-xs shrink-0 transition-colors"
                   >
                     {starter.label}
@@ -679,9 +737,9 @@ const RegexLiveTester: React.FC = () => {
             >
               <Play size={13} className={activeTab === 'tester' ? 'text-amber-500' : ''} />
               <span>1. Live Tester</span>
-              {matches.length > 0 && (
+              {matches.length > 0 && !regexTimedOut && (
                 <span className="px-1.5 py-0.2 bg-amber-100 text-amber-800 rounded-full text-[10px] font-mono">
-                  {matches.length}
+                  {matchCountLabel}
                 </span>
               )}
             </button>
@@ -742,7 +800,9 @@ const RegexLiveTester: React.FC = () => {
           <div className="text-[11px] text-slate-500 hidden md:flex items-center gap-2 pb-1">
             <span>Current Expression:</span>
             <code className="bg-white px-2 py-0.5 rounded border border-slate-200 font-mono text-slate-700">
-              /{pattern || '...'}/{Object.entries(flags).filter(([_, e]) => e).map(([f]) => f).join('')}
+              {pattern
+                ? toRegexLiteral(pattern, Object.entries(flags).filter(([_, e]) => e).map(([f]) => f).join(''))
+                : `/.../${Object.entries(flags).filter(([_, e]) => e).map(([f]) => f).join('')}`}
             </code>
           </div>
         </section>
@@ -821,12 +881,27 @@ const RegexLiveTester: React.FC = () => {
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
                       <span>Matched Results</span>
                       <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-mono">
-                        {matches.length} found
+                        {regexTimedOut ? 'stopped' : `${matchCountLabel} found`}
                       </span>
                     </h3>
                   </div>
 
-                  {matches.length === 0 ? (
+                  {regexTimedOut ? (
+                    <div className="p-6 bg-amber-50/70 border border-amber-300 rounded-xl flex items-start gap-3" data-testid="regex-timeout">
+                      <Timer size={22} className="text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="text-slate-900 font-bold text-sm block mb-1">Pattern too slow – stopped</span>
+                        <p className="text-xs text-amber-900/90 leading-relaxed max-w-2xl">
+                          This pattern took longer than {REGEX_TIME_LIMIT_MS / 1000} second on this text and was stopped, so the page stays usable. This usually means catastrophic backtracking: try removing nested repeats like <code className="px-1 bg-amber-100 rounded font-mono">(a+)+</code> or using a more specific character class.
+                        </p>
+                      </div>
+                    </div>
+                  ) : !regexRun.result && regexMatching ? (
+                    <div className="p-6 bg-white border border-dashed border-slate-200 rounded-xl text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>Matching…</span>
+                    </div>
+                  ) : matches.length === 0 ? (
                     <div className="p-8 bg-white border border-dashed border-slate-200 rounded-xl text-center flex flex-col items-center justify-center">
                       <AlertTriangle size={26} className="text-amber-500 mb-2" />
                       <span className="text-slate-800 font-bold text-sm mb-1">No Matches Found in Test String</span>
@@ -872,29 +947,14 @@ const RegexLiveTester: React.FC = () => {
                     </div>
                   ) : (
                     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+                      {matchesTruncated && (
+                        <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex items-center gap-1.5" data-testid="regex-truncated">
+                          <Info size={13} className="text-amber-600 shrink-0" />
+                          <span>Showing the first {MAX_MATCHES.toLocaleString('en-US')} matches. There are more in the text.</span>
+                        </div>
+                      )}
                       <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
-                        {matches.map((m) => (
-                          <div key={m.matchIndex} className="p-3 hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[11px] font-bold shrink-0">
-                                #{m.matchIndex + 1}
-                              </span>
-                              <span className="font-mono text-xs font-semibold text-slate-900 bg-slate-100 px-2 py-1 rounded border border-slate-200 break-all select-all">
-                                {m.fullMatch}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-3 shrink-0 text-slate-400 text-[11px] font-mono">
-                              <span>Position: {m.start} → {m.end}</span>
-                              <span>({m.fullMatch.length} chars)</span>
-                              {m.groups.length > 0 && (
-                                <span className="bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded text-[10px] font-bold">
-                                  {m.groups.length} {m.groups.length === 1 ? 'group' : 'groups'}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        ))}
+                        {matchRows}
                       </div>
                     </div>
                   )}
@@ -1199,18 +1259,14 @@ const RegexLiveTester: React.FC = () => {
                   </div>
 
                   <div className="p-3 bg-slate-900 rounded-xl font-mono text-amber-300 text-sm break-all border border-slate-800 select-all flex items-center justify-between">
-                    <span>{generatedBuilderPattern ? `/${generatedBuilderPattern}/g` : '// Click segments above to build regex'}</span>
+                    <span>{generatedBuilderPattern ? toRegexLiteral(generatedBuilderPattern, 'g') : '// Click segments above to build regex'}</span>
                     {generatedBuilderPattern && (
                       <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(`/${generatedBuilderPattern}/g`);
-                          setCopiedRegex(true);
-                          setTimeout(() => setCopiedRegex(false), 2000);
-                        }}
+                        onClick={() => copyText(toRegexLiteral(generatedBuilderPattern, 'g'), setCopiedBuilder)}
                         className="text-xs text-slate-400 hover:text-white ml-2 shrink-0 flex items-center gap-1"
                       >
                         <Copy size={12} />
-                        <span>{copiedRegex ? 'Copied' : 'Copy'}</span>
+                        <span>{copiedBuilder === 'copied' ? 'Copied' : copiedBuilder === 'failed' ? 'Copy failed' : 'Copy'}</span>
                       </button>
                     )}
                   </div>
@@ -1246,17 +1302,28 @@ const RegexLiveTester: React.FC = () => {
                       Result Preview
                     </label>
                     <button
-                      onClick={() => handleCopyCode(substitutionResult)}
-                      className="text-xs text-indigo-600 hover:text-indigo-800 font-semibold flex items-center gap-1"
+                      onClick={() => copyText(substitutionResult, setCopiedResult)}
+                      disabled={regexTimedOut}
+                      className="text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-40 disabled:cursor-not-allowed font-semibold flex items-center gap-1"
                     >
-                      <Copy size={12} />
-                      <span>Copy Result</span>
+                      {copiedResult === 'copied' ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedResult === 'copied' ? 'Copied!' : copiedResult === 'failed' ? 'Copy failed' : 'Copy Result'}</span>
                     </button>
                   </div>
 
-                  <div className="p-4 bg-slate-900 text-slate-100 rounded-xl font-mono text-sm whitespace-pre-wrap break-words min-h-[160px] border border-slate-800 overflow-auto select-all">
-                    {substitutionResult}
-                  </div>
+                  {regexTimedOut ? (
+                    <div className="p-4 bg-amber-50/70 text-amber-900 rounded-xl text-xs leading-relaxed min-h-[160px] border border-amber-300 flex items-start gap-2" data-testid="regex-timeout-substitution">
+                      <Timer size={16} className="text-amber-600 shrink-0" />
+                      <span>
+                        <strong className="block text-slate-900 text-sm mb-1">No preview: pattern too slow – stopped</strong>
+                        This pattern took longer than {REGEX_TIME_LIMIT_MS / 1000} second on this text and was stopped, so the page stays usable. This usually means catastrophic backtracking: try removing nested repeats like <code className="px-1 bg-amber-100 rounded font-mono">(a+)+</code> or using a more specific character class.
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="p-4 bg-slate-900 text-slate-100 rounded-xl font-mono text-sm whitespace-pre-wrap break-words min-h-[160px] border border-slate-800 overflow-auto select-all">
+                      {substitutionResult}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1282,8 +1349,8 @@ const RegexLiveTester: React.FC = () => {
                     }}
                     className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
                   >
-                    {copiedCode ? <Check size={13} /> : <Copy size={13} />}
-                    <span>{copiedCode ? 'Copied Code!' : 'Copy Code Snippet'}</span>
+                    {copiedCode === 'copied' ? <Check size={13} /> : copiedCode === 'failed' ? <AlertTriangle size={13} /> : <Copy size={13} />}
+                    <span>{copiedCode === 'copied' ? 'Copied Code!' : copiedCode === 'failed' ? 'Copy failed' : 'Copy Code Snippet'}</span>
                   </button>
                 </div>
 
@@ -1372,11 +1439,7 @@ const RegexLiveTester: React.FC = () => {
               {POPULAR_REGEX_PRESETS.map((preset) => (
                 <button
                   key={preset.id}
-                  onClick={() => {
-                    setPattern(preset.pattern);
-                    setTestString(preset.sample);
-                    setActiveTab('tester');
-                  }}
+                  onClick={() => applyPreset(preset)}
                   className="w-full text-left p-2.5 bg-slate-50 hover:bg-amber-50/50 hover:border-amber-300 border border-slate-200 rounded-xl transition-all group"
                 >
                   <div className="flex items-center justify-between mb-1">

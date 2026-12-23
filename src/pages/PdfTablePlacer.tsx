@@ -26,7 +26,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 import PDFPreview from '../components/PdfTablePlacer/PDFPreview';
-import { readFileAsArrayBuffer, insertTablesIntoPDF } from '../utils/pdfUtils';
+import { readFileAsArrayBuffer, insertTablesIntoPDF, getPDFDocument } from '../utils/pdfUtils';
 import { TableData, Placement, ProcessingStatus, SignatureData, PlacedTable, PageSlot, TextBoxData, LineEdit } from '../types';
 import { layoutTextBox, unsupportedCharacters, TEXT_BOX_DEFAULT_WIDTH, TEXT_BOX_FONT_SIZE } from '../utils/textBoxLayout';
 import ImageProcessorModal from '../components/PdfTablePlacer/ImageProcessorModal';
@@ -167,6 +167,16 @@ const PdfTablePlacer: React.FC = () => {
   const [editingLineEditId, setEditingLineEditId] = useState<string | null>(null);
   // The question asked at download when lines were replaced: flatten those pages, or keep them as text
   const [flattenQuestionOpen, setFlattenQuestionOpen] = useState(false);
+
+  // A file dragged in from Explorer: the "Drop to open" highlight, and a short message after a drop
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  // Browsers repeat "dragover" many times a second while a drag is over the page; when they stop
+  // (drag cancelled with Esc, or left without a "leave" event) this timer hides the highlight
+  const dragWatchdogRef = useRef<number | undefined>(undefined);
+  const [dropNotice, setDropNotice] = useState<string | null>(null);
+  // Counts PDF picks and drops, so only the newest one opens
+  const loadSeqRef = useRef(0);
+  const dropNoticeTimerRef = useRef<number | undefined>(undefined);
 
   // Whether a click on the page places the unplaced table; off after the user removes the last table
   const [placeByClick, setPlaceByClick] = useState<boolean>(true);
@@ -541,31 +551,161 @@ const PdfTablePlacer: React.FC = () => {
     }
   };
 
+  // What would be lost by replacing the open PDF, e.g. "2 tables, 1 signature"
+  const describeChanges = () => {
+    const typedBoxes = textBoxes.filter(b => b.text.trim()).length;
+    const blankPages = pageSlots.filter(s => s.kind === 'blank').length;
+    return [
+      placedTables.length > 0 && plural(placedTables.length, 'table'),
+      signatures.length > 0 && plural(signatures.length, 'signature'),
+      typedBoxes > 0 && (typedBoxes === 1 ? '1 text box' : `${typedBoxes} text boxes`),
+      lineEdits.length > 0 && plural(lineEdits.length, 'replaced line'),
+      blankPages > 0 && plural(blankPages, 'added blank page')
+    ].filter(Boolean).join(', ');
+  };
+
   // File Handlers
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const selectedFile = e.target.files[0];
-      setFile(selectedFile);
-      setStatus('loading');
-      try {
-        const buffer = await readFileAsArrayBuffer(selectedFile);
-        setFileData(buffer);
-        setStatus('idle');
-        setSignatures([]);
-        setPageSlots([]);
-        setPageNotice(null);
-        setTextBoxes([]);
-        setEditingTextBoxId(null);
-        setLineEdits([]);
-        setEditingLineEditId(null);
-        setActivePageIndex(0);
-        resetTables();
-        setIsSidebarOpen(false);
-      } catch (error) {
-        console.error("File read error", error);
-        setStatus('error');
-      }
+  // Open a PDF picked with the button or dropped on the page. Asks first when the open PDF has changes.
+  // Why the bytes cannot be opened as a PDF, or null when they open fine
+  const pdfOpenProblem = async (data: ArrayBuffer): Promise<string | null> => {
+    if (data.byteLength === 0) return 'the file is empty';
+    try {
+      const doc: any = await getPDFDocument(data);
+      const pages = doc.numPages;
+      // Free this trial copy (the preview opens its own); a failure here says nothing about the file
+      Promise.resolve()
+        .then(() => doc.loadingTask?.destroy?.())
+        .catch(() => { /* ignore */ });
+      return pages > 0 ? null : 'it has no pages';
+    } catch (err: any) {
+      if (err?.name === 'PasswordException') return 'it is password-protected. Remove the password first, then open it here';
+      return 'it is damaged or not a real PDF';
     }
+  };
+
+  // The file is opened first: a file that cannot be opened never replaces the current PDF.
+  // Returns false when nothing was opened (unreadable file, or the user kept the current PDF).
+  const loadPdfFile = async (selectedFile: File): Promise<boolean> => {
+    // Only the newest pick or drop may open: a slow, larger file chosen first must not win
+    const seq = ++loadSeqRef.current;
+    const keepNote = fileData ? ' Your current PDF is unchanged.' : '';
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await readFileAsArrayBuffer(selectedFile);
+    } catch (error) {
+      console.error("File read error", error);
+      if (seq === loadSeqRef.current) showDropNotice(`Can't open "${selectedFile.name}": the file could not be read.${keepNote}`, 7000);
+      return false;
+    }
+    const problem = await pdfOpenProblem(buffer);
+    if (seq !== loadSeqRef.current) return false;
+    if (problem) {
+      showDropNotice(`Can't open "${selectedFile.name}": ${problem}.${keepNote}`, 7000);
+      return false;
+    }
+    if (fileData && hasChanges) {
+      const ok = window.confirm(
+        `Replace "${file?.name || 'the current PDF'}" with "${selectedFile.name}"?\n\n` +
+          `Your changes to the current PDF (${describeChanges()}) will be lost. Download it first if you want to keep them.`
+      );
+      if (!ok) return false;
+    }
+    setFile(selectedFile);
+    setFileData(buffer);
+    setStatus('idle');
+    setSignatures([]);
+    setPageSlots([]);
+    setPageNotice(null);
+    setTextBoxes([]);
+    setEditingTextBoxId(null);
+    setLineEdits([]);
+    setEditingLineEditId(null);
+    setActivePageIndex(0);
+    resetTables();
+    setIsSidebarOpen(false);
+    return true;
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selectedFile = e.target.files?.[0];
+    // Cleared so picking the same file again (e.g. after answering "keep") still works
+    e.target.value = '';
+    if (selectedFile) loadPdfFile(selectedFile);
+  };
+
+  // ---- Drag and drop from Explorer: anywhere on the page ----
+  const showDropNotice = (text: string, ms = 4000) => {
+    window.clearTimeout(dropNoticeTimerRef.current);
+    setDropNotice(text);
+    dropNoticeTimerRef.current = window.setTimeout(() => setDropNotice(null), ms);
+  };
+  const isPdfFile = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+  // Pictures the signature window can read
+  const isSignatureImage = (f: File) =>
+    /^image\/(png|jpeg|gif|webp|bmp)$/.test(f.type) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name);
+  // Only drags that carry files react (not selected text)
+  const dragHasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
+  // While a window is open over the page, drops are refused
+  const dropBlocked = signatureModalOpen || !!signatureFileToProcess || flattenQuestionOpen;
+
+  const showDragHighlight = () => {
+    window.clearTimeout(dragWatchdogRef.current);
+    if (dropBlocked) return;
+    if (!isDraggingFile) setIsDraggingFile(true);
+    dragWatchdogRef.current = window.setTimeout(() => setIsDraggingFile(false), 1000);
+  };
+  const hideDragHighlight = () => {
+    window.clearTimeout(dragWatchdogRef.current);
+    setIsDraggingFile(false);
+  };
+  const handleDragEnter = (e: React.DragEvent) => {
+    if (!dragHasFiles(e)) return;
+    e.preventDefault();
+    showDragHighlight();
+  };
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!dragHasFiles(e)) return;
+    // Without this the browser opens the dropped file in the tab, and unsaved work is lost
+    e.preventDefault();
+    e.dataTransfer.dropEffect = dropBlocked ? 'none' : 'copy';
+    showDragHighlight();
+  };
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!dragHasFiles(e)) return;
+    // Moving between elements inside the page also fires "leave": hide only when the drag
+    // really left the page (going to nothing, or to something outside it)
+    const next = e.relatedTarget as Node | null;
+    if (!next || !e.currentTarget.contains(next)) hideDragHighlight();
+  };
+  // Timers stop when leaving the tool
+  useEffect(() => () => {
+    window.clearTimeout(dragWatchdogRef.current);
+    window.clearTimeout(dropNoticeTimerRef.current);
+  }, []);
+  const handleDrop = async (e: React.DragEvent) => {
+    if (!dragHasFiles(e)) return;
+    e.preventDefault();
+    hideDragHighlight();
+    if (dropBlocked) return;
+
+    const dropped = Array.from(e.dataTransfer.files);
+    const pdf = dropped.find(isPdfFile);
+    if (pdf) {
+      const opened = await loadPdfFile(pdf);
+      if (opened && dropped.length > 1) showDropNotice(`Opened "${pdf.name}". One PDF at a time: the other files were skipped.`);
+      return;
+    }
+    const image = dropped.find(isSignatureImage);
+    if (image) {
+      if (!fileData) {
+        showDropNotice('Open a PDF first, then drop a signature image on it.');
+        return;
+      }
+      setSignatureFileToProcess(image);
+      setSignatureModalOpen(true);
+      return;
+    }
+    showDropNotice('Only a PDF, or a PNG / JPG signature image, can be dropped here.');
   };
 
   // `flattenEditedPages` is the answer to the flatten question; without it, the checks run and the
@@ -756,7 +896,41 @@ const PdfTablePlacer: React.FC = () => {
   const formattedFileSize = file ? (file.size > 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(file.size / 1024)} KB`) : null;
 
   return (
-    <div className="flex flex-col h-screen bg-slate-50 text-slate-800 font-sans">
+    <div
+      className="flex flex-col h-screen bg-slate-50 text-slate-800 font-sans"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* A file dragged in from Explorer */}
+      {isDraggingFile && (
+        <div
+          data-drop-overlay
+          className="fixed inset-0 z-60 pointer-events-none bg-indigo-600/10 border-4 border-dashed border-indigo-500 flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl shadow-2xl border border-indigo-200 px-6 py-5 flex flex-col items-center text-center gap-1.5 max-w-sm">
+            <Upload className="w-8 h-8 text-indigo-600 mb-1" />
+            <span className="text-sm font-bold text-slate-900">{fileData ? 'Drop a PDF to open it instead' : 'Drop a PDF to open it'}</span>
+            {fileData && (
+              <span className="text-xs text-slate-600">or drop a PNG / JPG image to add it as a signature</span>
+            )}
+            <span className="text-[11px] text-slate-400">The file stays on your computer: nothing is uploaded.</span>
+          </div>
+        </div>
+      )}
+
+      {/* Message about a dropped or picked file that could not be used (wrong type, damaged, locked) */}
+      {dropNotice && (
+        <div
+          role="status"
+          data-drop-notice
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-60 bg-slate-900/95 text-white text-xs font-medium px-4 py-2 rounded-xl shadow-xl max-w-[90vw] text-center"
+        >
+          {dropNotice}
+        </div>
+      )}
+
       {/* Global Hidden File Input for PDF uploads */}
       <input
         type="file"
@@ -1534,7 +1708,7 @@ const PdfTablePlacer: React.FC = () => {
                     >
                       <Upload className="w-8 h-8 text-slate-400 mb-2" />
                       <span className="text-xs font-semibold text-slate-700">Click to upload PDF</span>
-                      <span className="text-[10px] text-slate-400 mt-0.5">Supports multi-page documents</span>
+                      <span className="text-[10px] text-slate-400 mt-0.5">or drag one here from your computer</span>
                     </div>
                   )}
                 </div>

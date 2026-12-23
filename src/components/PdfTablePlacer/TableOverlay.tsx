@@ -94,6 +94,7 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
   const displayRowHeights = draggingHeights || rowHeights;
 
   const overlayRef = useRef<HTMLDivElement>(null);
+  const selectionToolbarRef = useRef<HTMLDivElement>(null);
 
   // --- Click Outside to Deactivate Table ---
   useEffect(() => {
@@ -672,9 +673,51 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
     return r >= r1 && r <= r2 && c >= c1 && c <= c2;
   };
 
-  const getToolbarStyle = () => {
+  // The selection toolbar sits beside the table, level with the top selected row, so it stays in
+  // view when cells far down a long table are selected and never covers a cell. Right side first
+  // (past the "add column" strip); the left side (past the move / copy / delete buttons) when the
+  // right has no room; above the selection only when neither side fits.
+  const SELECTION_TOOLBAR_GAP = 8;
+  const ADD_COLUMN_STRIP = 20; // the "add column" strip on the right (w-5)
+  const TABLE_ACTIONS_COLUMN = 32; // the move / copy / delete buttons on the left (w-8)
+  // Left and right edges of the part of the screen the table is shown in (scroll areas clip it)
+  const visibleEdges = (el: HTMLElement) => {
+    let left = 0;
+    let right = window.innerWidth;
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const overflowX = getComputedStyle(p).overflowX;
+      if (overflowX !== 'visible') {
+        const b = p.getBoundingClientRect();
+        left = Math.max(left, b.left);
+        right = Math.min(right, b.right);
+      }
+    }
+    return { left, right };
+  };
+  const getToolbarStyle = (): React.CSSProperties => {
     if (!selection) return { display: 'none' };
-    return { top: -45, left: 0 };
+    const r1 = Math.min(selection.start.r, selection.end.r);
+    const c1 = Math.min(selection.start.c, selection.end.c);
+    // +1: the grid's left / top border
+    const rowTop = 1 + displayRowHeights.slice(0, r1).reduce((a, h) => a + h, 0) * scale;
+    const tableWidth = 1 + displayColWidths.reduce((a, w) => a + w, 0) * scale;
+    const toolbarHeight = selectionToolbarRef.current?.offsetHeight || 44;
+    const toolbarWidth = selectionToolbarRef.current?.offsetWidth || 250;
+
+    const rightLeft = tableWidth + ADD_COLUMN_STRIP + SELECTION_TOOLBAR_GAP;
+    const leftLeft = -(TABLE_ACTIONS_COLUMN + SELECTION_TOOLBAR_GAP + toolbarWidth);
+    const table = overlayRef.current;
+    if (!table) return { top: rowTop, left: rightLeft };
+    const tableLeft = table.getBoundingClientRect().left;
+    const edges = visibleEdges(table);
+    if (tableLeft + rightLeft + toolbarWidth <= edges.right) return { top: rowTop, left: rightLeft };
+    if (tableLeft + leftLeft >= edges.left) return { top: rowTop, left: leftLeft };
+    // No room on either side: above the selected cells, kept inside the table's width
+    const colLeft = 1 + displayColWidths.slice(0, c1).reduce((a, w) => a + w, 0) * scale;
+    return {
+      top: rowTop - toolbarHeight - SELECTION_TOOLBAR_GAP,
+      left: Math.max(0, Math.min(colLeft, tableWidth - toolbarWidth))
+    };
   };
 
   const getEditingToolbarStyle = (_r: number, _c: number) => {
@@ -969,9 +1012,15 @@ const TableOverlay: React.FC<TableOverlayProps> = ({
         </div>
       )}
 
-      {/* Selection Toolbar (Only when NOT editing text) */}
-      {selection && !editingCell && (
-        <div className="absolute z-[80] bg-gray-900 text-white rounded-md shadow-lg flex items-center p-1.5 gap-2" style={getToolbarStyle()}>
+      {/* Selection Toolbar (Only when NOT editing text). Shown once the mouse is released, so it
+          does not jump along while a selection is being dragged. */}
+      {selection && !editingCell && !isSelecting && (
+        <div
+          ref={selectionToolbarRef}
+          data-selection-toolbar
+          className="absolute z-[80] bg-gray-900 text-white rounded-md shadow-lg flex items-center p-1.5 gap-2"
+          style={getToolbarStyle()}
+        >
           
           {/* Merge Controls */}
           <div className="flex gap-1 border-r border-gray-700 pr-2">

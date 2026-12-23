@@ -3,7 +3,7 @@
 > **High-Performance Productivity Suite for PDF, JSON & Other Utilities**  
 > 100% Client-Side · Privacy-First · Zero Server Uploads · Fast & Offline-Ready
 
-[![Version](https://img.shields.io/badge/version-2.4.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-2.4.3-blue.svg)](package.json)
 [![React](https://img.shields.io/badge/React-18.2-61dafb.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178c6.svg)](https://www.typescriptlang.org/)
 [![Vite](https://img.shields.io/badge/Vite-5.0-646cff.svg)](https://vitejs.dev/)
@@ -25,6 +25,8 @@
   - Interactive multi-page PDF canvas with high-fidelity rendering (`pdfjs-dist`).
   - Customizable grid coordinates, row/column layouts, and automated table placement.
   - Draw, smooth, and stamp electronic signatures directly onto document pages.
+  - Drag a PDF from your computer anywhere onto the page to open it (or a PNG / JPG to add it as a signature); asks before replacing a PDF with unsaved changes, and explains damaged, empty or password-protected files instead of opening them.
+  - The cell toolbar (merge, copy / paste style, clear, delete rows / columns) appears beside the table next to the selected cells, so it stays in reach on long tables.
   - Client-side document re-compilation and instant download via `pdf-lib`.
 
 - **PDF Merge (`/pdf-merge`)**
@@ -91,9 +93,11 @@
   - **Text & Paragraphs**: Prose, requirements, and release note comparison with ignore-whitespace, ignore-case, word-wrap toggles, pre-loaded sample placeholders, and one-click **Copy Summary Report** for PRs or QA test evidence.
 
 - **Regex Live Tester & Builder (`/regex-live-tester`)**
-  - **Real-Time Live Tester**: Instant regular expression evaluation with yellow inline match highlighting, group capture inspection, and ReDoS loop protection.
+  - **Real-Time Live Tester**: Instant regular expression evaluation with yellow inline match highlighting and a list of matches with their positions (the first 5,000 are listed, with a note when there are more).
+  - **Capture Group Inspection**: Each match lists its capture groups with number, name, value and exact position, and marks groups that took no part in the match as "not matched".
+  - **Slow-Pattern Protection**: Matching runs in a background Web Worker; a pattern that takes longer than 1 second on the test text (catastrophic backtracking, e.g. `(a+)+$`) is stopped with a clear message, so the page never freezes.
   - **Interactive Multi-Tier Pattern Builder**: Paste any log line, URL, or string to inspect stacked visual pattern tiers under each character (ISO timestamps, dates, IPv4 + Port, Web URLs, numbers, words, symbols) and click to synthesize regex rules automatically.
-  - **Substitution & Multi-Language Code Generator**: Live search-and-replace preview (`$&`, `$1`) and ready-to-copy regex snippets for **Katalon / Groovy**, **JavaScript / TypeScript**, **Python**, **Java**, **Go**, **C#**, and **PHP**.
+  - **Substitution & Multi-Language Code Generator**: Live search-and-replace preview (`$&`, `$1`) and ready-to-copy regex snippets for **Katalon / Groovy**, **JavaScript / TypeScript**, **Python**, **Java**, **C# (.NET)**, **Go**, and **PHP**.
   - **Preset Library & Cheatsheet**: Curated starter templates and interactive quick-insert regex tokens.
 
 - **Base64 Encoder / Decoder (`/base64-converter`)**

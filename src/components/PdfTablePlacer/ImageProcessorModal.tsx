@@ -14,6 +14,8 @@ const ImageProcessorModal: React.FC<ImageProcessorModalProps> = ({ file, onConfi
   const [currentFile, setCurrentFile] = useState<File | null>(file);
   const [threshold, setThreshold] = useState<number>(200);
   const [originalImage, setOriginalImage] = useState<HTMLImageElement | null>(null);
+  // The chosen file is not a picture the browser can read (e.g. a renamed text file)
+  const [imageError, setImageError] = useState(false);
   const cleanCanvasRef = useRef<HTMLCanvasElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
 
@@ -27,11 +29,15 @@ const ImageProcessorModal: React.FC<ImageProcessorModalProps> = ({ file, onConfi
   // Load image from file
   useEffect(() => {
     if (!currentFile) return;
+    setImageError(false);
+    setOriginalImage(null);
     const img = new Image();
     const url = URL.createObjectURL(currentFile);
     img.onload = () => {
-      setOriginalImage(img);
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) setOriginalImage(img);
+      else setImageError(true);
     };
+    img.onerror = () => setImageError(true);
     img.src = url;
     return () => URL.revokeObjectURL(url);
   }, [currentFile]);
@@ -302,6 +308,8 @@ const ImageProcessorModal: React.FC<ImageProcessorModalProps> = ({ file, onConfi
                     if (e.target.files && e.target.files[0]) {
                       setCurrentFile(e.target.files[0]);
                     }
+                    // Cleared so the same file can be chosen again
+                    e.target.value = '';
                   }}
                   className="hidden"
                 />
@@ -353,8 +361,21 @@ const ImageProcessorModal: React.FC<ImageProcessorModalProps> = ({ file, onConfi
                   backgroundPosition: '0 0, 0 8px, 8px -8px, -8px 0px'
                 }}
               >
-                {currentFile ? (
-                  <canvas 
+                {currentFile && imageError ? (
+                  <div
+                    data-image-error
+                    role="alert"
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="m-3 flex flex-col items-center justify-center p-5 text-center cursor-pointer bg-white/95 border border-rose-200 rounded-xl shadow-xs"
+                  >
+                    <span className="text-xs font-semibold text-rose-700">Can't read this picture</span>
+                    <span className="text-[11px] text-slate-600 mt-1 break-all">
+                      "{currentFile.name}" is damaged or not a real image.
+                    </span>
+                    <span className="text-[11px] text-indigo-600 font-medium mt-2">Click to choose a PNG, JPG or WebP image</span>
+                  </div>
+                ) : currentFile ? (
+                  <canvas
                     ref={cleanCanvasRef} 
                     className="max-w-full max-h-full object-contain p-2"
                   />
@@ -384,7 +405,7 @@ const ImageProcessorModal: React.FC<ImageProcessorModalProps> = ({ file, onConfi
           
           <button 
             onClick={handleSave}
-            disabled={activeTab === 'draw' ? !hasDrawn : !currentFile}
+            disabled={activeTab === 'draw' ? !hasDrawn : !currentFile || imageError || !originalImage}
             className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
           >
             <Check size={14} />

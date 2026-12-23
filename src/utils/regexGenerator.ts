@@ -5,6 +5,38 @@ export function escapeRegex(string: string): string {
 }
 
 /**
+ * Make a pattern safe to put between slashes (/.../): escape every "/" that is not escaped yet,
+ * and write line breaks as \n / \r (a raw line break is not allowed inside /.../).
+ * Already-escaped characters (\/, \\, \d ...) are kept as they are.
+ */
+export function escapeSlashes(pattern: string): string {
+  let out = '';
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      out += ch + (pattern[i + 1] ?? '');
+      i++;
+    } else if (ch === '/') {
+      out += '\\/';
+    } else if (ch === '\n') {
+      out += '\\n';
+    } else if (ch === '\r') {
+      out += '\\r';
+    } else if (ch === '\u2028' || ch === '\u2029') {
+      out += ch === '\u2028' ? '\\u2028' : '\\u2029';
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** JavaScript regex literal for a pattern + flags, e.g. /a\/b/g (valid to paste into code). An empty pattern is /(?:)/, as // would be a comment. */
+export function toRegexLiteral(pattern: string, flags: string): string {
+  return `/${escapeSlashes(pattern) || '(?:)'}/${flags}`;
+}
+
+/**
  * Generate multi-tiered token suggestion spans matching overlapping granularities
  * (whole timestamp vs year vs month, full word vs characters, ip octets vs full IP, etc.).
  */
@@ -78,7 +110,12 @@ export function generateMultiTierSuggestions(text: string): TokenSuggestion[] {
   while ((match = wordRegex.exec(text)) !== null) {
     const word = match[0];
     if (word.length > 1) {
-      add(`Word "${word}"`, 'word', 'bg-emerald-500', '[a-zA-Z]+', match.index, match.index + word.length, 'Sequence of letters');
+      if (/^[a-zA-Z]+$/.test(word)) {
+        add(`Word "${word}"`, 'word', 'bg-emerald-500', '[a-zA-Z]+', match.index, match.index + word.length, 'Sequence of letters');
+      } else {
+        // Letters mixed with digits or "_" (e.g. admin_user99): [a-zA-Z]+ would only match part of it
+        add(`Identifier "${word}"`, 'word', 'bg-emerald-500', '\\w+', match.index, match.index + word.length, 'Letters, digits and underscores');
+      }
       add(`Exact "${word}"`, 'literal', 'bg-teal-600', escapeRegex(word), match.index, match.index + word.length, `Exact literal "${word}"`);
     }
   }
@@ -107,9 +144,11 @@ export function generateMultiTierSuggestions(text: string): TokenSuggestion[] {
 
   // 7. Bracketed / Quoted substrings (e.g. [org.example.Class] or 'value')
   const bracketRegex = /\[[^\]]+\]|\'[^\']+\'|\"[^\"]+\"/g;
+  // "Anything except the closing mark" (not .*?), so the piece also works when the content spans lines
+  const enclosedSnippet: Record<string, string> = { '[': '\\[[^\\]]*\\]', "'": "'[^']*'", '"': '"[^"]*"' };
   while ((match = bracketRegex.exec(text)) !== null) {
     const raw = match[0];
-    add(`Enclosed ${raw[0]}...${raw[raw.length - 1]}`, 'symbol', 'bg-cyan-600', escapeRegex(raw[0]) + '.*?' + escapeRegex(raw[raw.length - 1]), match.index, match.index + raw.length, `Matches enclosed content between ${raw[0]} and ${raw[raw.length - 1]}`);
+    add(`Enclosed ${raw[0]}...${raw[raw.length - 1]}`, 'symbol', 'bg-cyan-600', enclosedSnippet[raw[0]], match.index, match.index + raw.length, `Matches enclosed content between ${raw[0]} and ${raw[raw.length - 1]}`);
   }
 
   // 8. URLs (including localhost and IP endpoints)

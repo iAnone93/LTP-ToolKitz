@@ -20,6 +20,75 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '2.4.3',
+    headline: 'PDF Sign: drag and drop, and a handier cell toolbar',
+    items: [
+      {
+        title: 'Drag and drop files',
+        detail: 'Drag a PDF from your computer anywhere onto the page to open it, or a PNG / JPG to add it as a signature. Nothing is uploaded.'
+      },
+      {
+        title: 'Your work is safer',
+        detail: 'Opening another PDF asks first when you have unsaved changes. Damaged, empty or password-protected files are explained instead of opened.'
+      },
+      {
+        title: 'Cell toolbar next to your selection',
+        detail: 'Merge, style and delete buttons now appear beside the table at the selected cells, so no more scrolling up on long tables.'
+      }
+    ],
+    link: { to: '/pdf-table-placer', label: 'Open PDF Sign' }
+  },
+  {
+    version: '2.4.2',
+    headline: 'Regex Live Tester: no more freezes, plus capture groups and C#',
+    items: [
+      {
+        title: 'Slow patterns are stopped',
+        detail: 'A pattern that takes longer than 1 second on your text (for example (a+)+$) is stopped with a clear message, and the page stays usable.'
+      },
+      {
+        title: 'Matching runs in the background',
+        detail: 'Typing stays smooth, even with long texts. Everything still stays in your browser.'
+      },
+      {
+        title: 'More than 5,000 matches',
+        detail: 'The count now shows "5,000+" with a note, instead of quietly stopping at 5,000.'
+      },
+      {
+        title: 'Capture groups are shown',
+        detail: 'Each match lists its groups: number, name, value and position, or "not matched" when a group was not used.'
+      },
+      {
+        title: 'New C# code snippet',
+        detail: 'The Code tab now also writes the pattern for C# (.NET Regex), with notes where .NET reads it differently.'
+      }
+    ],
+    link: { to: '/regex-live-tester', label: 'Open Regex Live Tester' }
+  },
+  {
+    version: '2.4.1',
+    headline: 'Regex Live Tester fixes',
+    items: [
+      {
+        title: 'Code snippets give the right results',
+        detail: 'JavaScript no longer skips the first match, and the PHP, Python, Go, Java and Groovy (Katalon) snippets now work as shown.'
+      },
+      {
+        title: 'Presets set their own options',
+        detail: 'Picking a preset also turns on the flags it needs, for example "i" for UUID.'
+      },
+      {
+        title: 'Smarter Pattern Builder',
+        detail: 'Words with digits or "_" (like admin_user99) are matched whole, and quoted parts work across lines.'
+      },
+      {
+        title: 'Auto-Detect and copy buttons',
+        detail: 'Auto-Detect knows numbers like 6.022e23. Copied regexes escape "/", and a blocked clipboard now says "Copy failed".'
+      }
+    ],
+    link: { to: '/regex-live-tester', label: 'Open Regex Live Tester' }
+  },
+  {
     version: '2.4.0',
     headline: 'New tool: PDF Compression',
     items: [
